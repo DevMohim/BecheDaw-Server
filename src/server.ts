@@ -1,6 +1,9 @@
 import app from "./app.js";
 import env from "./config/env.js";
 import { connectToMongoDB } from "./config/db.js";
+import dotenv from "dotenv";
+
+dotenv.config();
 
 const PORT = env.PORT || 8000;
 
