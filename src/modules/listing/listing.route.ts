@@ -10,13 +10,17 @@ import {
   deleteListing,
   getAdminListings,
   getMyListings,
+  getPublicListings,
   updateListingByAdmin,
 } from "./listing.service.js";
 
 const listingRouter = Router();
 
+// Public marketplace browse (approved/active listings only)
+listingRouter.get("/", getPublicListings);
+
 // Admin listing browser
-listingRouter.get("/", verifyAuth, requireAdmin, getAdminListings);
+listingRouter.get("/admin", verifyAuth, requireAdmin, getAdminListings);
 
 // Seller's own listings
 listingRouter.get("/mine", verifyAuth, requireApprovedSeller, getMyListings);

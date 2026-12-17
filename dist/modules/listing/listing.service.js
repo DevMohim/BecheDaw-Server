@@ -360,6 +360,127 @@ export const updateListingByAdmin = async (req, res) => {
         });
     }
 };
+const LISTING_SORTS = {
+    newest: { createdAt: -1, _id: -1 },
+    price_asc: { price: 1, createdAt: -1 },
+    price_desc: { price: -1, createdAt: -1 },
+    popular: { views: -1, createdAt: -1 },
+};
+const parsePositiveNumber = (value) => {
+    const raw = getQueryString(value);
+    if (!raw)
+        return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+};
+const DEFAULT_LISTINGS_PAGE_SIZE = 12;
+const MAX_LISTINGS_PAGE_SIZE = 48;
+/**
+ * Public marketplace listing browse. Always restricts to approved/active
+ * listings and performs every search, filter, sort, and pagination step in
+ * MongoDB (never in the browser).
+ */
+export const getPublicListings = async (req, res) => {
+    try {
+        const q = getQueryString(req.query.q);
+        const categoryId = getQueryString(req.query.categoryId);
+        const rawCondition = getQueryString(req.query.condition).toLowerCase();
+        const location = getQueryString(req.query.location);
+        const rawMinPrice = getQueryString(req.query.minPrice);
+        const rawMaxPrice = getQueryString(req.query.maxPrice);
+        const rawSort = getQueryString(req.query.sort).toLowerCase();
+        const sortKey = rawSort in LISTING_SORTS ? rawSort : "newest";
+        const condition = LISTING_CONDITIONS.includes(rawCondition)
+            ? rawCondition
+            : null;
+        const minPrice = parsePositiveNumber(rawMinPrice);
+        const maxPrice = parsePositiveNumber(rawMaxPrice);
+        const rawPage = Number(getQueryString(req.query.page));
+        const requestedPage = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+        const rawLimit = Number(getQueryString(req.query.limit));
+        const limit = Number.isFinite(rawLimit) && rawLimit >= 1
+            ? Math.min(Math.floor(rawLimit), MAX_LISTINGS_PAGE_SIZE)
+            : DEFAULT_LISTINGS_PAGE_SIZE;
+        // Hard visibility rule: only approved/active listings are ever public.
+        const conditions = [
+            { status: { $in: ["approved", "active"] } },
+        ];
+        if (q) {
+            const regex = new RegExp(escapeRegex(q), "i");
+            conditions.push({ $or: [{ title: regex }, { description: regex }] });
+        }
+        if (categoryId && ObjectId.isValid(categoryId)) {
+            conditions.push({ categoryId: new ObjectId(categoryId) });
+        }
+        if (condition) {
+            conditions.push({ condition });
+        }
+        if (location) {
+            conditions.push({
+                location: new RegExp(escapeRegex(location), "i"),
+            });
+        }
+        if (minPrice !== null || maxPrice !== null) {
+            const priceFilter = {};
+            if (minPrice !== null)
+                priceFilter.$gte = minPrice;
+            if (maxPrice !== null)
+                priceFilter.$lte = maxPrice;
+            conditions.push({ price: priceFilter });
+        }
+        const filter = { $and: conditions };
+        const total = await listingsCollection.countDocuments(filter);
+        const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
+        const page = totalPages === 0 ? 1 : Math.min(Math.max(1, requestedPage), totalPages);
+        const listings = await listingsCollection
+            .find(filter)
+            .sort(LISTING_SORTS[sortKey])
+            .skip((page - 1) * limit)
+            .limit(limit)
+            .toArray();
+        const categoryIds = Array.from(new Set(listings.map((listing) => String(listing.categoryId))))
+            .filter((id) => ObjectId.isValid(id))
+            .map((id) => new ObjectId(id));
+        const categories = categoryIds.length > 0
+            ? await categoriesCollection
+                .find({ _id: { $in: categoryIds } })
+                .project({ name: 1 })
+                .toArray()
+            : [];
+        const categoryNames = new Map(categories.map((category) => [String(category._id), category.name]));
+        const data = listings.map((listing) => ({
+            _id: String(listing._id),
+            title: listing.title,
+            description: listing.description,
+            images: getListingImages(listing),
+            price: listing.price,
+            categoryId: String(listing.categoryId),
+            categoryName: categoryNames.get(String(listing.categoryId)) ?? "Uncategorized",
+            condition: listing.condition,
+            location: listing.location,
+            status: listing.status,
+            isFeatured: Boolean(listing.isFeatured),
+            views: typeof listing.views === "number" ? listing.views : 0,
+            createdAt: listing.createdAt,
+        }));
+        return res.send({
+            success: true,
+            message: "Listings retrieved successfully",
+            data,
+            total,
+            page,
+            totalPages,
+            limit,
+        });
+    }
+    catch (err) {
+        console.log("get public listings error", err);
+        return res.status(500).json({
+            success: false,
+            message: "Failed to retrieve listings",
+        });
+    }
+};
 /**
  * Deletes a listing. Admins can delete any listing regardless of status;
  * sellers can delete only their own pending/rejected listings (ownership is
