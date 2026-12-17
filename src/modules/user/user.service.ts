@@ -22,6 +22,88 @@ export  const getUsers =async (req: Request, res: Response) => {
 };
 
 
+export const updateUser = async (req: Request, res: Response) => {
+  try {
+    const id = String(req.params.id ?? "");
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).send({
+        success: false,
+        message: "Invalid user id",
+      });
+    }
+
+    const body = (req.body ?? {}) as {
+      isBanned?: unknown;
+      promote?: unknown;
+    };
+
+    const updates: {
+      isBanned?: boolean;
+      role?: "seller";
+      sellerStatus?: "pending";
+    } = {};
+
+    if (body.isBanned !== undefined) {
+      if (typeof body.isBanned !== "boolean") {
+        return res.status(400).send({
+          success: false,
+          message: "isBanned must be a boolean",
+        });
+      }
+      updates.isBanned = body.isBanned;
+    }
+
+    if (body.promote !== undefined) {
+      if (body.promote !== true) {
+        return res.status(400).send({
+          success: false,
+          message: "promote must be true",
+        });
+      }
+      updates.role = "seller";
+      updates.sellerStatus = "pending";
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return res.status(400).send({
+        success: false,
+        message: "No valid fields provided to update",
+      });
+    }
+
+    const updatedUser = await userCollection.findOneAndUpdate(
+      { _id: new ObjectId(id), role: "user" },
+      { $set: { ...updates, updatedAt: new Date() } },
+      { returnDocument: "after" },
+    );
+
+    if (!updatedUser) {
+      return res.status(404).send({
+        success: false,
+        message: "User not found",
+      });
+    }
+
+    const message = updates.role
+      ? "User promoted to seller"
+      : updates.isBanned
+        ? "User banned"
+        : "User unbanned";
+
+    return res.send({
+      success: true,
+      message,
+      data: updatedUser,
+    });
+  } catch (err) {
+    console.log("update user error", err);
+    return res.status(500).send({
+      success: false,
+      message: "Failed to update user",
+    });
+  }
+};
+
 export const updateSeller = async (req: Request, res: Response) => {
   try {
     const id = String(req.params.id ?? "");
