@@ -1,20 +1,66 @@
 import { ObjectId } from "mongodb";
 import { userCollection } from "../../config/collections.js";
 const SELLER_STATUSES = ["pending", "approved", "rejected"];
+const getQueryString = (value) => {
+    if (typeof value === "string")
+        return value.trim();
+    if (Array.isArray(value) && typeof value[0] === "string") {
+        return value[0].trim();
+    }
+    return "";
+};
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export const getAllUser = async (req, res) => {
     const result = await userCollection.find().toArray();
     res.send({ success: true, message: "All user retrive succesfull", data: result });
 };
 export const getUsers = async (req, res) => {
-    const query = {
-        role: { $in: ["user"] },
-    };
-    const result = await userCollection.find(query).toArray();
-    res.send({
-        success: true,
-        message: "Users retrive succesfull",
-        data: result,
-    });
+    try {
+        const q = getQueryString(req.query.q);
+        const status = getQueryString(req.query.status).toLowerCase();
+        const conditions = [{ role: "user" }];
+        if (status === "banned") {
+            conditions.push({ isBanned: true });
+        }
+        else if (status === "active") {
+            conditions.push({ isBanned: { $ne: true } });
+        }
+        if (q) {
+            const regex = new RegExp(escapeRegex(q), "i");
+            conditions.push({
+                $or: [
+                    { name: regex },
+                    { email: regex },
+                    { phone: regex },
+                    { address: regex },
+                ],
+            });
+        }
+        const query = conditions.length === 1 ? conditions[0] : { $and: conditions };
+        const result = await userCollection.find(query).toArray();
+        const [total, banned] = await Promise.all([
+            userCollection.countDocuments({ role: "user" }),
+            userCollection.countDocuments({ role: "user", isBanned: true }),
+        ]);
+        return res.send({
+            success: true,
+            message: "Users retrievied successfully",
+            data: result,
+            meta: {
+                total,
+                active: total - banned,
+                banned,
+                filteredTotal: result.length,
+            },
+        });
+    }
+    catch (err) {
+        console.log("get users error", err);
+        return res.status(500).send({
+            success: false,
+            message: "Failed to retrieve users",
+        });
+    }
 };
 export const updateUser = async (req, res) => {
     try {
@@ -136,13 +182,68 @@ export const updateSeller = async (req, res) => {
     }
 };
 export const getSeller = async (req, res) => {
-    const query = {
-        role: { $in: ["seller"] },
-    };
-    const result = await userCollection.find(query).toArray();
-    res.send({
-        success: true,
-        message: "Sellers retrive succesfull",
-        data: result,
-    });
+    try {
+        const q = getQueryString(req.query.q);
+        const status = getQueryString(req.query.status).toLowerCase();
+        const conditions = [{ role: "seller" }];
+        if (status === "banned") {
+            conditions.push({ isBanned: true });
+        }
+        else if (SELLER_STATUSES.includes(status)) {
+            conditions.push({ sellerStatus: status });
+        }
+        if (q) {
+            const regex = new RegExp(escapeRegex(q), "i");
+            conditions.push({
+                $or: [
+                    { name: regex },
+                    { email: regex },
+                    { businessName: regex },
+                ],
+            });
+        }
+        const query = conditions.length === 1 ? conditions[0] : { $and: conditions };
+        const result = await userCollection.find(query).toArray();
+        const [total, approved, pending, rejected, banned, flagged] = await Promise.all([
+            userCollection.countDocuments({ role: "seller" }),
+            userCollection.countDocuments({
+                role: "seller",
+                sellerStatus: "approved",
+            }),
+            userCollection.countDocuments({
+                role: "seller",
+                sellerStatus: "pending",
+            }),
+            userCollection.countDocuments({
+                role: "seller",
+                sellerStatus: "rejected",
+            }),
+            userCollection.countDocuments({ role: "seller", isBanned: true }),
+            userCollection.countDocuments({
+                role: "seller",
+                $or: [{ sellerStatus: "rejected" }, { isBanned: true }],
+            }),
+        ]);
+        return res.send({
+            success: true,
+            message: "Sellers retrieved successfully",
+            data: result,
+            meta: {
+                total,
+                approved,
+                pending,
+                rejected,
+                banned,
+                flagged,
+                filteredTotal: result.length,
+            },
+        });
+    }
+    catch (err) {
+        console.log("get sellers error", err);
+        return res.status(500).send({
+            success: false,
+            message: "Failed to retrieve sellers",
+        });
+    }
 };
