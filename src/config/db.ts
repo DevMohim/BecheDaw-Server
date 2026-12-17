@@ -8,7 +8,7 @@ if (!uri) {
 
 const client = new MongoClient(uri);
 
-export const db: Db = client.db();
+export const db: Db = client.db(env.DB_NAME);
 
 export async function connectToMongoDB(): Promise<MongoClient> {
   try {
@@ -20,3 +20,59 @@ export async function connectToMongoDB(): Promise<MongoClient> {
     throw err;
   }
 }
+
+// const createIndexes = async () => {
+//   await db
+//     .collection(COLLECTIONS.USERS)
+//     .createIndexes([{ key: { email: 1 }, unique: true }, { key: { role: 1 } }]);
+
+//   await db.collection(COLLECTIONS.CATEGORIES).createIndexes([
+//     { key: { slug: 1 }, unique: true },
+//     { key: { name: 1 }, unique: true },
+//   ]);
+
+//   await db
+//     .collection(COLLECTIONS.LISTINGS)
+//     .createIndexes([
+//       { key: { title: "text", description: "text" } },
+//       { key: { categoryId: 1 } },
+//       { key: { sellerId: 1 } },
+//       { key: { status: 1 } },
+//       { key: { location: 1 } },
+//       { key: { price: 1 } },
+//       { key: { createdAt: -1 } },
+//       { key: { views: -1 } },
+//     ]);
+
+//   await db
+//     .collection(COLLECTIONS.ORDERS)
+//     .createIndexes([
+//       { key: { buyerId: 1 } },
+//       { key: { sellerId: 1 } },
+//       { key: { listingId: 1 } },
+//       { key: { status: 1 } },
+//     ]);
+
+//   await db
+//     .collection(COLLECTIONS.PAYMENTS)
+//     .createIndexes([
+//       { key: { transactionId: 1 }, unique: true },
+//       { key: { orderId: 1 } },
+//     ]);
+
+//   await db
+//     .collection(COLLECTIONS.REVIEWS)
+//     .createIndexes([
+//       { key: { orderId: 1 }, unique: true },
+//       { key: { sellerId: 1 } },
+//       { key: { listingId: 1 } },
+//     ]);
+
+//   await db
+//     .collection(COLLECTIONS.SELLER_APPLICATIONS)
+//     .createIndexes([{ key: { userId: 1 } }, { key: { status: 1 } }]);
+
+//   await db
+//     .collection(COLLECTIONS.NOTIFICATIONS)
+//     .createIndexes([{ key: { userId: 1, isRead: 1 } }]);
+// };
