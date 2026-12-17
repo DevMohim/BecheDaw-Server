@@ -6,7 +6,7 @@ if (!uri) {
   throw new Error("MONGODB_URI is not defined in the environment variables.");
 }
 
-const client = new MongoClient(uri);
+export const client = new MongoClient(uri);
 
 export const db: Db = client.db(env.DB_NAME);
 
