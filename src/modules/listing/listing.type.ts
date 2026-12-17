@@ -9,7 +9,15 @@ export const LISTING_CONDITIONS = [
 
 export type ListingCondition = (typeof LISTING_CONDITIONS)[number];
 
-export type ListingStatus = "pending" | "approved" | "rejected" | "sold" | "active";
+export const LISTING_STATUSES = [
+  "pending",
+  "approved",
+  "rejected",
+  "sold",
+  "active",
+] as const;
+
+export type ListingStatus = (typeof LISTING_STATUSES)[number];
 
 export interface ListingDoc {
   _id?: ObjectId;

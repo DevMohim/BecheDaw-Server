@@ -1,9 +1,9 @@
 import { ObjectId } from "mongodb";
 import { z } from "zod";
-import { categoriesCollection, listingsCollection, } from "../../config/collections.js";
+import { categoriesCollection, listingsCollection, userCollection, } from "../../config/collections.js";
 import deleteFromCloudinary from "../../utils/delete-from-cloudinary.js";
 import uploadToCloudinary from "../../utils/upload-to-cloudinary.js";
-import { LISTING_CONDITIONS } from "./listing.type.js";
+import { LISTING_CONDITIONS, LISTING_STATUSES, } from "./listing.type.js";
 const createListingSchema = z.object({
     title: z
         .string()
@@ -174,11 +174,196 @@ const getPublicIdFromUrl = (url) => {
     const match = url.match(/\/upload\/(?:v\d+\/)?(.+?)(?:\.[a-z0-9]+)?$/i);
     return match ? match[1] : null;
 };
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const getQueryString = (value) => typeof value === "string" ? value.trim() : "";
+const getListingImages = (listing) => (listing.images ?? []).map((image) => typeof image === "string" ? image : image.url);
 /**
- * Deletes one of the signed-in seller's own listings. Ownership is enforced
- * in the query (`sellerId` from the verified session), so sellers can never
- * delete another seller's listing. Only pending or rejected listings can be
- * removed — approved/active/sold ones are kept for order-history integrity.
+ * Admin listing browser. Supports `?q=` (title/description/location) and
+ * `?status=` (`all` or a listing status). `meta` always reflects the whole
+ * collection so dashboard stat cards stay stable while filtering.
+ */
+export const getAdminListings = async (req, res) => {
+    try {
+        const q = getQueryString(req.query.q);
+        const rawStatus = getQueryString(req.query.status).toLowerCase();
+        const status = LISTING_STATUSES.includes(rawStatus)
+            ? rawStatus
+            : "all";
+        const conditions = [];
+        if (status !== "all")
+            conditions.push({ status });
+        if (q) {
+            const regex = new RegExp(escapeRegex(q), "i");
+            conditions.push({
+                $or: [{ title: regex }, { description: regex }, { location: regex }],
+            });
+        }
+        const filter = conditions.length === 0
+            ? {}
+            : conditions.length === 1
+                ? conditions[0]
+                : { $and: conditions };
+        const [listings, total, pending, approved, rejected, active, sold, featured, filteredTotal] = await Promise.all([
+            listingsCollection.find(filter).sort({ createdAt: -1 }).toArray(),
+            listingsCollection.countDocuments(),
+            listingsCollection.countDocuments({ status: "pending" }),
+            listingsCollection.countDocuments({ status: "approved" }),
+            listingsCollection.countDocuments({ status: "rejected" }),
+            listingsCollection.countDocuments({ status: "active" }),
+            listingsCollection.countDocuments({ status: "sold" }),
+            listingsCollection.countDocuments({ isFeatured: true }),
+            listingsCollection.countDocuments(filter),
+        ]);
+        const categoryIds = Array.from(new Set(listings.map((listing) => String(listing.categoryId))))
+            .filter((id) => ObjectId.isValid(id))
+            .map((id) => new ObjectId(id));
+        const sellerIds = Array.from(new Set(listings.map((listing) => String(listing.sellerId))))
+            .filter((id) => ObjectId.isValid(id))
+            .map((id) => new ObjectId(id));
+        const [categories, sellers] = await Promise.all([
+            categoryIds.length > 0
+                ? categoriesCollection
+                    .find({ _id: { $in: categoryIds } })
+                    .project({ name: 1 })
+                    .toArray()
+                : [],
+            sellerIds.length > 0
+                ? userCollection
+                    .find({ _id: { $in: sellerIds } })
+                    .project({ name: 1, email: 1, businessName: 1 })
+                    .toArray()
+                : [],
+        ]);
+        const categoryNames = new Map(categories.map((category) => [String(category._id), category.name]));
+        const sellerMap = new Map(sellers.map((seller) => [
+            String(seller._id),
+            {
+                name: seller.name ?? "Unknown seller",
+                email: seller.email ?? "",
+                businessName: seller.businessName ?? "",
+            },
+        ]));
+        const data = listings.map((listing) => {
+            const seller = sellerMap.get(String(listing.sellerId));
+            return {
+                _id: String(listing._id),
+                title: listing.title,
+                description: listing.description,
+                images: getListingImages(listing),
+                price: listing.price,
+                categoryId: String(listing.categoryId),
+                categoryName: categoryNames.get(String(listing.categoryId)) ?? "Uncategorized",
+                condition: listing.condition,
+                location: listing.location,
+                status: listing.status,
+                isFeatured: Boolean(listing.isFeatured),
+                views: typeof listing.views === "number" ? listing.views : 0,
+                sellerId: String(listing.sellerId),
+                sellerName: seller?.name ?? "Unknown seller",
+                sellerEmail: seller?.email ?? "",
+                sellerBusinessName: seller?.businessName ?? "",
+                createdAt: listing.createdAt,
+                updatedAt: listing.updatedAt,
+            };
+        });
+        const meta = {
+            total,
+            pending,
+            approved,
+            rejected,
+            active,
+            sold,
+            featured,
+            filteredTotal,
+        };
+        return res.send({
+            success: true,
+            message: "Listings retrieved successfully",
+            data,
+            meta,
+        });
+    }
+    catch (err) {
+        console.log("get admin listings error", err);
+        return res.status(500).json({
+            success: false,
+            message: "Failed to retrieve listings",
+        });
+    }
+};
+const updateListingSchema = z
+    .object({
+    status: z.enum(LISTING_STATUSES).optional(),
+    isFeatured: z.boolean().optional(),
+})
+    .refine((data) => data.status !== undefined || data.isFeatured !== undefined, {
+    message: "Provide status or isFeatured to update",
+});
+/** Admin update: change moderation status and/or toggle featured flag. */
+export const updateListingByAdmin = async (req, res) => {
+    const id = String(req.params.id ?? "");
+    if (!ObjectId.isValid(id)) {
+        return res.status(400).json({
+            success: false,
+            message: "Invalid listing id",
+        });
+    }
+    const parsed = updateListingSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+        return res.status(400).json({
+            success: false,
+            message: parsed.error.issues[0]?.message ?? "Invalid listing data",
+        });
+    }
+    const updates = {
+        updatedAt: new Date(),
+    };
+    if (parsed.data.status !== undefined)
+        updates.status = parsed.data.status;
+    if (parsed.data.isFeatured !== undefined) {
+        updates.isFeatured = parsed.data.isFeatured;
+    }
+    try {
+        const updated = await listingsCollection.findOneAndUpdate({ _id: new ObjectId(id) }, { $set: updates }, { returnDocument: "after" });
+        if (!updated) {
+            return res.status(404).json({
+                success: false,
+                message: "Listing not found",
+            });
+        }
+        const message = parsed.data.status === "approved"
+            ? "Listing approved successfully"
+            : parsed.data.status === "rejected"
+                ? "Listing rejected successfully"
+                : parsed.data.isFeatured !== undefined
+                    ? updated.isFeatured
+                        ? "Listing marked as featured"
+                        : "Listing removed from featured"
+                    : "Listing updated successfully";
+        return res.send({
+            success: true,
+            message,
+            data: {
+                ...updated,
+                _id: String(updated._id),
+                categoryId: String(updated.categoryId),
+                sellerId: String(updated.sellerId),
+                images: getListingImages(updated),
+            },
+        });
+    }
+    catch (err) {
+        console.log("update listing by admin error", err);
+        return res.status(500).json({
+            success: false,
+            message: "Failed to update listing",
+        });
+    }
+};
+/**
+ * Deletes a listing. Admins can delete any listing regardless of status;
+ * sellers can delete only their own pending/rejected listings (ownership is
+ * enforced in the query, so sellers can never touch another seller's data).
  */
 export const deleteListing = async (req, res) => {
     if (!req.user) {
@@ -194,28 +379,29 @@ export const deleteListing = async (req, res) => {
             message: "Invalid listing id",
         });
     }
+    const isAdmin = req.user.role === "admin";
     try {
-        const listing = await listingsCollection.findOne({
-            _id: new ObjectId(id),
-            sellerId: new ObjectId(req.user.id),
-        });
+        const query = { _id: new ObjectId(id) };
+        if (!isAdmin) {
+            query.sellerId = new ObjectId(req.user.id);
+        }
+        const listing = await listingsCollection.findOne(query);
         if (!listing) {
             return res.status(404).json({
                 success: false,
                 message: "Listing not found",
             });
         }
-        if (listing.status !== "pending" && listing.status !== "rejected") {
+        if (!isAdmin &&
+            listing.status !== "pending" &&
+            listing.status !== "rejected") {
             return res.status(400).json({
                 success: false,
                 message: "Only pending or rejected listings can be deleted",
             });
         }
-        await listingsCollection.deleteOne({
-            _id: listing._id,
-            sellerId: new ObjectId(req.user.id),
-        });
-        const images = (listing.images ?? []).map((image) => (typeof image === "string" ? image : image.url));
+        await listingsCollection.deleteOne({ _id: listing._id });
+        const images = getListingImages(listing);
         await Promise.allSettled(images
             .map((url) => getPublicIdFromUrl(url))
             .filter((publicId) => Boolean(publicId))
