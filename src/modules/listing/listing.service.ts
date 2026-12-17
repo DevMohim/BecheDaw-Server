@@ -500,6 +500,7 @@ export const getPublicListings = async (req: Request, res: Response) => {
   try {
     const q = getQueryString(req.query.q);
     const categoryId = getQueryString(req.query.categoryId);
+    const categorySlug = getQueryString(req.query.categorySlug).toLowerCase();
     const rawCondition = getQueryString(req.query.condition).toLowerCase();
     const location = getQueryString(req.query.location);
     const rawMinPrice = getQueryString(req.query.minPrice);
@@ -525,6 +526,17 @@ export const getPublicListings = async (req: Request, res: Response) => {
         ? Math.min(Math.floor(rawLimit), MAX_LISTINGS_PAGE_SIZE)
         : DEFAULT_LISTINGS_PAGE_SIZE;
 
+    const emptyResult = () =>
+      res.send({
+        success: true,
+        message: "Listings retrieved successfully",
+        data: [],
+        total: 0,
+        page: 1,
+        totalPages: 0,
+        limit,
+      });
+
     // Hard visibility rule: only approved/active listings are ever public.
     const conditions: Record<string, unknown>[] = [
       { status: { $in: ["approved", "active"] } },
@@ -535,8 +547,26 @@ export const getPublicListings = async (req: Request, res: Response) => {
       conditions.push({ $or: [{ title: regex }, { description: regex }] });
     }
 
-    if (categoryId && ObjectId.isValid(categoryId)) {
+    if (categoryId) {
+      // A supplied filter must never be silently ignored: an invalid id
+      // returns no listings instead of exposing the unfiltered catalogue.
+      if (!ObjectId.isValid(categoryId)) {
+        return emptyResult();
+      }
       conditions.push({ categoryId: new ObjectId(categoryId) });
+    }
+
+    if (categorySlug) {
+      const category = await categoriesCollection.findOne(
+        { slug: categorySlug, isActive: true },
+        { projection: { _id: 1 } },
+      );
+
+      if (!category) {
+        return emptyResult();
+      }
+
+      conditions.push({ categoryId: category._id });
     }
 
     if (condition) {
