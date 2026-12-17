@@ -11,6 +11,7 @@ import {
   getAdminListings,
   getMyListings,
   getPublicListings,
+  getSingleListings,
   updateListingByAdmin,
 } from "./listing.service.js";
 
@@ -24,6 +25,9 @@ listingRouter.get("/admin", verifyAuth, requireAdmin, getAdminListings);
 
 // Seller's own listings
 listingRouter.get("/mine", verifyAuth, requireApprovedSeller, getMyListings);
+
+//get single listing
+listingRouter.get('/:id' , getSingleListings)
 
 // Admin moderation (approve/reject/feature)
 listingRouter.patch("/:id", verifyAuth, requireAdmin, updateListingByAdmin);
