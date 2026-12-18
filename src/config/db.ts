@@ -19,6 +19,12 @@ const createIndexes = async () => {
     createdAt: -1,
   });
 
+  await ordersCollection.createIndex({
+    buyerId: 1,
+    status: 1,
+    createdAt: -1,
+  });
+
   await paymentsCollection.createIndex({ transactionId: 1 }, { unique: true });
 
   console.log("Database Indexes Created");

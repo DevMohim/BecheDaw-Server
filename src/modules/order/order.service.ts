@@ -1,13 +1,21 @@
 import type { Request } from "express";
-import { ObjectId } from "mongodb";
+import { ObjectId, type Document } from "mongodb";
 import { z } from "zod";
 
 import {
   listingsCollection,
   ordersCollection,
+  userCollection,
 } from "../../config/collections.js";
 import AppError from "../../errors/appError.js";
-import { DELIVERY_FEE, type OrderDoc } from "./order.interface.js";
+import {
+  DELIVERY_FEE,
+  ORDER_PAYMENT_STATUSES,
+  ORDER_STATUSES,
+  type OrderDoc,
+  type OrderPaymentStatus,
+  type OrderStatus,
+} from "./order.interface.js";
 
 const PUBLIC_LISTING_STATUSES = ["approved", "active"] as const;
 
@@ -210,8 +218,272 @@ export const createOrder = async (req: Request): Promise<CreatedOrder> => {
   };
 };
 
-export const getMyOrders = async (_req: Request): Promise<never> => {
-  throw new AppError(501, "Fetching orders is not implemented yet");
+export interface MyOrderItem {
+  orderId: string;
+  listingId: string;
+  listingTitle: string;
+  listingImage: string | null;
+  condition: string | null;
+  sellerId: string;
+  sellerName: string;
+  itemPrice: number;
+  deliveryFee: number;
+  totalAmount: number;
+  status: OrderStatus;
+  paymentStatus: OrderPaymentStatus;
+  buyerName: string;
+  buyerPhone: string;
+  shippingAddress: string;
+  deliveryNote: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MyOrdersResult {
+  orders: MyOrderItem[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}
+
+interface RawMyOrder {
+  _id?: unknown;
+  listingId?: unknown;
+  listingTitle?: unknown;
+  listingImage?: unknown;
+  listingDocTitle?: unknown;
+  listingDocImage?: unknown;
+  condition?: unknown;
+  sellerId?: unknown;
+  sellerName?: unknown;
+  itemPrice?: unknown;
+  deliveryFee?: unknown;
+  totalAmount?: unknown;
+  status?: unknown;
+  paymentStatus?: unknown;
+  buyerName?: unknown;
+  buyerPhone?: unknown;
+  shippingAddress?: unknown;
+  deliveryNote?: unknown;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+const getQueryString = (value: unknown): string => {
+  if (typeof value === "string") return value.trim();
+  if (Array.isArray(value) && typeof value[0] === "string") {
+    return value[0].trim();
+  }
+  return "";
+};
+
+const escapeRegex = (value: string): string =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const toIdString = (value: unknown): string => {
+  if (typeof value === "string") return value;
+  if (value instanceof ObjectId) return value.toHexString();
+  if (value && typeof value === "object" && "$oid" in value) {
+    return String((value as { $oid: unknown }).$oid);
+  }
+  return "";
+};
+
+const toIsoString = (value: unknown): string => {
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === "string") return value;
+  return "";
+};
+
+const toStringValue = (value: unknown): string =>
+  typeof value === "string" ? value : "";
+
+const toNumberValue = (value: unknown): number => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
+const getImageUrl = (value: unknown): string | null => {
+  if (typeof value === "string") return value.trim() || null;
+  if (value && typeof value === "object" && "url" in value) {
+    const url = (value as { url?: unknown }).url;
+    return typeof url === "string" && url.trim() ? url.trim() : null;
+  }
+  return null;
+};
+
+const toMyOrder = (raw: RawMyOrder): MyOrderItem => {
+  const listingTitle =
+    toStringValue(raw.listingTitle).trim() ||
+    toStringValue(raw.listingDocTitle).trim() ||
+    "Listing unavailable";
+
+  const listingImage =
+    getImageUrl(raw.listingDocImage) ?? getImageUrl(raw.listingImage);
+
+  const condition = toStringValue(raw.condition).trim() || null;
+
+  const sellerName =
+    toStringValue(raw.sellerName).trim() || "Seller unavailable";
+
+  const rawStatus = toStringValue(raw.status);
+  const status: OrderStatus = (ORDER_STATUSES as readonly string[]).includes(
+    rawStatus,
+  )
+    ? (rawStatus as OrderStatus)
+    : "pending";
+
+  const rawPaymentStatus = toStringValue(raw.paymentStatus);
+  const paymentStatus: OrderPaymentStatus = (
+    ORDER_PAYMENT_STATUSES as readonly string[]
+  ).includes(rawPaymentStatus)
+    ? (rawPaymentStatus as OrderPaymentStatus)
+    : "unpaid";
+
+  return {
+    orderId: toIdString(raw._id),
+    listingId: toIdString(raw.listingId),
+    listingTitle,
+    listingImage,
+    condition,
+    sellerId: toIdString(raw.sellerId),
+    sellerName,
+    itemPrice: toNumberValue(raw.itemPrice),
+    deliveryFee: toNumberValue(raw.deliveryFee),
+    totalAmount: toNumberValue(raw.totalAmount),
+    status,
+    paymentStatus,
+    buyerName: toStringValue(raw.buyerName),
+    buyerPhone: toStringValue(raw.buyerPhone),
+    shippingAddress: toStringValue(raw.shippingAddress),
+    deliveryNote: toStringValue(raw.deliveryNote),
+    createdAt: toIsoString(raw.createdAt),
+    updatedAt: toIsoString(raw.updatedAt),
+  };
+};
+
+/**
+ * Lists the signed-in buyer's orders, newest first.
+ * Supports `?status=`, `?q=` (order id, listing title, seller name),
+ * `?page=` and `?limit=`. All filtering and pagination happen in MongoDB.
+ */
+export const getMyOrders = async (req: Request): Promise<MyOrdersResult> => {
+  if (!req.user) {
+    throw new AppError(401, "Unauthorized. Please sign in.");
+  }
+
+  if (!ObjectId.isValid(req.user.id)) {
+    throw new AppError(401, "Unauthorized. Invalid session.");
+  }
+
+  const buyerId = new ObjectId(req.user.id);
+
+  const rawStatus = getQueryString(req.query.status).toLowerCase();
+  const status = (ORDER_STATUSES as readonly string[]).includes(rawStatus)
+    ? (rawStatus as OrderStatus)
+    : "";
+
+  const q = getQueryString(req.query.q).slice(0, 100);
+
+  const rawPage = Number(getQueryString(req.query.page));
+  const page =
+    Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+
+  const rawLimit = Number(getQueryString(req.query.limit));
+  const limit =
+    Number.isFinite(rawLimit) && rawLimit >= 1
+      ? Math.min(50, Math.floor(rawLimit))
+      : 10;
+
+  const baseMatch: Document = { buyerId };
+  if (status) baseMatch.status = status;
+
+  const pipeline: Document[] = [
+    { $match: baseMatch },
+    {
+      $lookup: {
+        from: listingsCollection.collectionName,
+        localField: "listingId",
+        foreignField: "_id",
+        as: "listing",
+      },
+    },
+    { $unwind: { path: "$listing", preserveNullAndEmptyArrays: true } },
+    {
+      $lookup: {
+        from: userCollection.collectionName,
+        localField: "sellerId",
+        foreignField: "_id",
+        as: "seller",
+      },
+    },
+    { $unwind: { path: "$seller", preserveNullAndEmptyArrays: true } },
+  ];
+
+  if (q) {
+    const regex = new RegExp(escapeRegex(q), "i");
+    const searchConditions: Document[] = [
+      { listingTitle: regex },
+      { "listing.title": regex },
+      { "seller.name": regex },
+    ];
+
+    if (/^[a-f\d]{24}$/i.test(q)) {
+      searchConditions.push({ _id: new ObjectId(q) });
+    }
+
+    pipeline.push({ $match: { $or: searchConditions } });
+  }
+
+  pipeline.push(
+    { $sort: { createdAt: -1 } },
+    {
+      $facet: {
+        data: [
+          { $skip: (page - 1) * limit },
+          { $limit: limit },
+          {
+            $project: {
+              _id: 1,
+              listingId: 1,
+              listingTitle: 1,
+              listingImage: 1,
+              listingDocTitle: "$listing.title",
+              listingDocImage: { $arrayElemAt: ["$listing.images", 0] },
+              condition: "$listing.condition",
+              sellerId: 1,
+              sellerName: "$seller.name",
+              itemPrice: 1,
+              deliveryFee: 1,
+              totalAmount: 1,
+              status: 1,
+              paymentStatus: 1,
+              buyerName: 1,
+              buyerPhone: 1,
+              shippingAddress: 1,
+              deliveryNote: 1,
+              createdAt: 1,
+              updatedAt: 1,
+            },
+          },
+        ],
+        meta: [{ $count: "total" }],
+      },
+    },
+  );
+
+  const rows = await ordersCollection.aggregate(pipeline).toArray();
+  const facet = (rows[0] ?? {}) as {
+    data?: RawMyOrder[];
+    meta?: { total?: number }[];
+  };
+
+  const orders = (facet.data ?? []).map(toMyOrder);
+  const total = Number(facet.meta?.[0]?.total ?? 0) || 0;
+  const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
+
+  return { orders, total, page, limit, totalPages };
 };
 
 export const getOrderById = async (_req: Request): Promise<never> => {
