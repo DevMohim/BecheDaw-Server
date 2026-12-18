@@ -3,6 +3,8 @@ import uploadRouter from "../modules/upload/upload.route.js";
 import userRouter from "../modules/user/user.route.js";
 import categoryRouter from "../modules/category/category.route.js";
 import listingRouter from "../modules/listing/listing.route.js";
+import orderRouter from "../modules/order/order.route.js";
+import paymentRouter from "../modules/payment/payment.route.js";
 
 const apiRouter = Router();
 
@@ -10,5 +12,7 @@ apiRouter.use("/upload", uploadRouter);
 apiRouter.use("/allUsers", userRouter);
 apiRouter.use("/categories", categoryRouter);
 apiRouter.use("/listings", listingRouter);
+apiRouter.use("/orders", orderRouter);
+apiRouter.use("/payments", paymentRouter);
 
 export default apiRouter;

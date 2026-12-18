@@ -10,16 +10,34 @@ export const client = new MongoClient(uri);
 
 export const db: Db = client.db(env.DB_NAME);
 
+const createIndexes = async () => {
+  const ordersCollection = db.collection("orders");
+  const paymentsCollection = db.collection("payments");
+
+  await ordersCollection.createIndex({
+    buyerId: 1,
+    createdAt: -1,
+  });
+
+  await paymentsCollection.createIndex({ transactionId: 1 }, { unique: true });
+
+  console.log("Database Indexes Created");
+};
+
 export async function connectToMongoDB(): Promise<MongoClient> {
   try {
     await client.connect();
     console.log("You successfully connected to MongoDB!");
+    await createIndexes()
     return client;
   } catch (err) {
     console.error("MongoDB connection failed:", err);
     throw err;
   }
 }
+
+
+
 
 // const createIndexes = async () => {
 //   await db
