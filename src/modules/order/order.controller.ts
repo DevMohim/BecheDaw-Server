@@ -3,6 +3,7 @@ import type { Request, Response } from "express";
 import {
   createOrder as createOrderService,
   getMyOrders as getMyOrdersService,
+  getSellerSales as getSellerSalesService,
   getOrderById as getOrderByIdService,
   updateOrderStatus as updateOrderStatusService,
 } from "./order.service.js";
@@ -24,6 +25,16 @@ export const getMyOrders = async (req: Request, res: Response) => {
     success: true,
     message: "Orders retrieved successfully",
     data: orders,
+  });
+};
+
+export const getSellerSales = async (req: Request, res: Response) => {
+  const result = await getSellerSalesService(req);
+
+  return res.status(200).json({
+    success: true,
+    message: "Seller sales retrieved successfully",
+    data: result,
   });
 };
 

@@ -11,8 +11,20 @@ const getQueryString = (value) => {
 };
 const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export const getAllUser = async (req, res) => {
-    const result = await userCollection.find().toArray();
-    res.send({ success: true, message: "All user retrive succesfull", data: result });
+    try {
+        const result = await userCollection.find().toArray();
+        res.send({
+            success: true,
+            message: "All user retrive succesfull",
+            data: result,
+        });
+    }
+    catch (err) {
+        console.log("get all user error", err);
+        res
+            .status(500)
+            .send({ success: false, message: "Failed to retrieve users" });
+    }
 };
 export const getUsers = async (req, res) => {
     try {
@@ -195,11 +207,7 @@ export const getSeller = async (req, res) => {
         if (q) {
             const regex = new RegExp(escapeRegex(q), "i");
             conditions.push({
-                $or: [
-                    { name: regex },
-                    { email: regex },
-                    { businessName: regex },
-                ],
+                $or: [{ name: regex }, { email: regex }, { businessName: regex }],
             });
         }
         const query = conditions.length === 1 ? conditions[0] : { $and: conditions };

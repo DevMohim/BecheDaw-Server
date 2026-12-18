@@ -1,7 +1,7 @@
 import { Router } from "express";
 import upload from "../../middlewares/upload.middlewares.js";
 import { requireAdmin, requireApprovedSeller, verifyAuth, } from "../../middlewares/auth.middlewares.js";
-import { createListing, deleteListing, getAdminListings, getMyListings, getPublicListings, updateListingByAdmin, } from "./listing.service.js";
+import { createListing, deleteListing, getAdminListings, getMyListings, getPublicListings, getSingleListings, updateListingByAdmin, } from "./listing.service.js";
 const listingRouter = Router();
 // Public marketplace browse (approved/active listings only)
 listingRouter.get("/", getPublicListings);
@@ -9,6 +9,8 @@ listingRouter.get("/", getPublicListings);
 listingRouter.get("/admin", verifyAuth, requireAdmin, getAdminListings);
 // Seller's own listings
 listingRouter.get("/mine", verifyAuth, requireApprovedSeller, getMyListings);
+//get single listing
+listingRouter.get('/:id', getSingleListings);
 // Admin moderation (approve/reject/feature)
 listingRouter.patch("/:id", verifyAuth, requireAdmin, updateListingByAdmin);
 // Admin can delete any listing; sellers only their own pending/rejected ones.

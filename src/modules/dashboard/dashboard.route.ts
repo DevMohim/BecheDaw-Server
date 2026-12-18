@@ -1,0 +1,18 @@
+import { Router } from "express";
+
+import {
+  requireApprovedSeller,
+  verifyAuth,
+} from "../../middlewares/auth.middlewares.js";
+import { getSellerOverview } from "./dashboard.controller.js";
+
+const dashboardRouter = Router();
+
+dashboardRouter.get(
+  "/seller/overview",
+  verifyAuth,
+  requireApprovedSeller,
+  getSellerOverview,
+);
+
+export default dashboardRouter;

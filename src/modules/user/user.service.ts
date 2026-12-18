@@ -1,9 +1,19 @@
 import type { Request, Response } from "express";
 import { ObjectId } from "mongodb";
-import { userCollection } from "../../config/collections.js";
+import { userCollection} from "../../config/collections.js";
 
 const SELLER_STATUSES = ["pending", "approved", "rejected"] as const;
 type SellerStatusValue = (typeof SELLER_STATUSES)[number];
+
+interface ToggleWishlistBody {
+  listingId?: string;
+}
+
+interface ToggleWishlistData {
+  wishlist: string[];
+  wishlistCount: number;
+  isInWishlist: boolean;
+}
 
 const getQueryString = (value: unknown): string => {
   if (typeof value === "string") return value.trim();
@@ -16,10 +26,22 @@ const getQueryString = (value: unknown): string => {
 const escapeRegex = (value: string): string =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-export  const getAllUser =async (req: Request, res: Response) => {
-   const result = await userCollection.find().toArray()
-  res.send({ success: true, message: "All user retrive succesfull" , data:result });
+export const getAllUser = async (req: Request, res: Response) => {
+  try {
+    const result = await userCollection.find().toArray();
+    res.send({
+      success: true,
+      message: "All user retrive succesfull",
+      data: result,
+    });
+  } catch (err) {
+    console.log("get all user error", err);
+    res
+      .status(500)
+      .send({ success: false, message: "Failed to retrieve users" });
+  }
 };
+
 export const getUsers = async (req: Request, res: Response) => {
   try {
     const q = getQueryString(req.query.q);
@@ -74,7 +96,6 @@ export const getUsers = async (req: Request, res: Response) => {
     });
   }
 };
-
 
 export const updateUser = async (req: Request, res: Response) => {
   try {
@@ -173,7 +194,8 @@ export const updateSeller = async (req: Request, res: Response) => {
       isBanned?: unknown;
     };
 
-    const updates: { sellerStatus?: SellerStatusValue; isBanned?: boolean } = {};
+    const updates: { sellerStatus?: SellerStatusValue; isBanned?: boolean } =
+      {};
 
     if (body.sellerStatus !== undefined) {
       if (
@@ -241,20 +263,14 @@ export const getSeller = async (req: Request, res: Response) => {
 
     if (status === "banned") {
       conditions.push({ isBanned: true });
-    } else if (
-      SELLER_STATUSES.includes(status as SellerStatusValue)
-    ) {
+    } else if (SELLER_STATUSES.includes(status as SellerStatusValue)) {
       conditions.push({ sellerStatus: status });
     }
 
     if (q) {
       const regex = new RegExp(escapeRegex(q), "i");
       conditions.push({
-        $or: [
-          { name: regex },
-          { email: regex },
-          { businessName: regex },
-        ],
+        $or: [{ name: regex }, { email: regex }, { businessName: regex }],
       });
     }
 
@@ -307,3 +323,5 @@ export const getSeller = async (req: Request, res: Response) => {
     });
   }
 };
+
+

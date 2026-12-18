@@ -278,7 +278,12 @@ export const handleSuccessfulPayment = async (
 
       // 7. Handle duplicate webhook
       if (payment.status === "paid") {
-        if (order.paymentStatus === "paid" && order.status === "confirmed") {
+        if (
+          order.paymentStatus === "paid" &&
+          (order.status === "confirmed" ||
+            order.status === "shipped" ||
+            order.status === "delivered")
+        ) {
           result = {
             success: true,
             message: "Payment already processed",
@@ -319,20 +324,31 @@ export const handleSuccessfulPayment = async (
       }
 
       // 9. Update order
+      // The seller may have confirmed the order before this verified webhook
+      // arrived; in that case keep the seller's current status and only mark
+      // the order as paid.
       const orderResult = await ordersCollection.updateOne(
         {
           _id: orderObjectId,
           buyerId: buyerObjectId,
           paymentStatus: "unpaid",
-          status: "pending",
+          status: { $in: ["pending", "confirmed"] },
         },
-        {
-          $set: {
-            paymentStatus: "paid",
-            status: "confirmed",
-            updatedAt: new Date(),
+        [
+          {
+            $set: {
+              paymentStatus: "paid",
+              status: {
+                $cond: [
+                  { $eq: ["$status", "pending"] },
+                  "confirmed",
+                  "$status",
+                ],
+              },
+              updatedAt: new Date(),
+            },
           },
-        },
+        ],
         { session: mongoSession },
       );
 

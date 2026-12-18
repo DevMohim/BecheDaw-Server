@@ -25,7 +25,35 @@ const createIndexes = async () => {
     createdAt: -1,
   });
 
+  await ordersCollection.createIndex({
+    sellerId: 1,
+    createdAt: -1,
+  });
+
+  await ordersCollection.createIndex({
+    sellerId: 1,
+    status: 1,
+    createdAt: -1,
+  });
+
   await paymentsCollection.createIndex({ transactionId: 1 }, { unique: true });
+
+  const listingsCollection = db.collection("listings");
+
+  await listingsCollection.createIndex({
+    sellerId: 1,
+    views: -1,
+  });
+
+  await listingsCollection.createIndex({
+    sellerId: 1,
+    status: 1,
+  });
+
+  await listingsCollection.createIndex({
+    sellerId: 1,
+    createdAt: -1,
+  });
 
   console.log("Database Indexes Created");
 };

@@ -1,10 +1,10 @@
-import { Request, Response, Router } from "express";
+import { Router } from "express";
 import {
   getAllUser,
   getSeller,
   getUsers,
   updateSeller,
-  updateUser,
+  updateUser
 } from "./user.service.js";
 
 const userRouter = Router()

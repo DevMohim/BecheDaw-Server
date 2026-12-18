@@ -6,10 +6,48 @@ if (!uri) {
 }
 export const client = new MongoClient(uri);
 export const db = client.db(env.DB_NAME);
+const createIndexes = async () => {
+    const ordersCollection = db.collection("orders");
+    const paymentsCollection = db.collection("payments");
+    await ordersCollection.createIndex({
+        buyerId: 1,
+        createdAt: -1,
+    });
+    await ordersCollection.createIndex({
+        buyerId: 1,
+        status: 1,
+        createdAt: -1,
+    });
+    await ordersCollection.createIndex({
+        sellerId: 1,
+        createdAt: -1,
+    });
+    await ordersCollection.createIndex({
+        sellerId: 1,
+        status: 1,
+        createdAt: -1,
+    });
+    await paymentsCollection.createIndex({ transactionId: 1 }, { unique: true });
+    const listingsCollection = db.collection("listings");
+    await listingsCollection.createIndex({
+        sellerId: 1,
+        views: -1,
+    });
+    await listingsCollection.createIndex({
+        sellerId: 1,
+        status: 1,
+    });
+    await listingsCollection.createIndex({
+        sellerId: 1,
+        createdAt: -1,
+    });
+    console.log("Database Indexes Created");
+};
 export async function connectToMongoDB() {
     try {
         await client.connect();
         console.log("You successfully connected to MongoDB!");
+        await createIndexes();
         return client;
     }
     catch (err) {

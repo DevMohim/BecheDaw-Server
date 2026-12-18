@@ -562,3 +562,26 @@ export const deleteListing = async (req, res) => {
         });
     }
 };
+export const getSingleListings = async (req, res) => {
+    const id = req.params.id;
+    if (typeof id !== "string" || !ObjectId.isValid(id)) {
+        return res.status(400).json({
+            success: false,
+            message: "Invalid listing id",
+        });
+    }
+    const result = await listingsCollection.findOne({
+        _id: new ObjectId(id),
+    });
+    if (!result) {
+        return res.status(404).json({
+            success: false,
+            message: "Listing not found",
+        });
+    }
+    return res.send({
+        success: true,
+        message: "Listing retrieved successfully",
+        data: result,
+    });
+};
