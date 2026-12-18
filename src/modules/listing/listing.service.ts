@@ -508,6 +508,9 @@ export const getPublicListings = async (req: Request, res: Response) => {
     const rawSort = getQueryString(req.query.sort).toLowerCase();
     const sortKey = rawSort in LISTING_SORTS ? rawSort : "newest";
 
+    const featuredParam = getQueryString(req.query.featured).toLowerCase();
+    const featuredOnly = featuredParam === "true";
+
     const condition = (LISTING_CONDITIONS as readonly string[]).includes(
       rawCondition,
     )
@@ -542,6 +545,9 @@ export const getPublicListings = async (req: Request, res: Response) => {
       { status: { $in: ["approved", "active"] } },
     ];
 
+    if (featuredOnly) {
+      conditions.push({ isFeatured: true });
+    }
     if (q) {
       const regex = new RegExp(escapeRegex(q), "i");
       conditions.push({ $or: [{ title: regex }, { description: regex }] });
@@ -578,6 +584,7 @@ export const getPublicListings = async (req: Request, res: Response) => {
         location: new RegExp(escapeRegex(location), "i"),
       });
     }
+    
 
     if (minPrice !== null || maxPrice !== null) {
       const priceFilter: Record<string, number> = {};

@@ -55,6 +55,12 @@ const createIndexes = async () => {
     createdAt: -1,
   });
 
+  await listingsCollection.createIndex({
+    status: 1,
+    isFeatured: 1,
+    createdAt: -1,
+  });
+
   console.log("Database Indexes Created");
 };
 
