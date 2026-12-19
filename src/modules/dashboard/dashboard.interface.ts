@@ -73,3 +73,22 @@ export interface UserOverviewData {
   kpis: UserOverviewKpis;
   recentOrders: UserOverviewRecentOrder[];
 }
+
+export interface AdminOverviewKpis {
+  totalUsers: number;
+  bannedUsers: number;
+  totalSellers: number;
+  approvedSellers: number;
+  pendingSellers: number;
+  totalListings: number;
+  pendingListings: number;
+  totalOrders: number;
+  paidOrders: number;
+  platformRevenue: number;
+  totalCategories: number;
+  activeCategories: number;
+}
+
+export interface AdminOverviewData {
+  kpis: AdminOverviewKpis;
+}

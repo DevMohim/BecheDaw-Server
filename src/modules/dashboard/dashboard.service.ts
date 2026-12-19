@@ -2,6 +2,7 @@ import type { Request } from "express";
 import { ObjectId, type Document } from "mongodb";
 
 import {
+  categoriesCollection,
   listingsCollection,
   ordersCollection,
   reviewsCollection,
@@ -16,6 +17,7 @@ import {
   type OrderStatus,
 } from "../order/order.interface.js";
 import type {
+  AdminOverviewData,
   SellerOverviewData,
   SellerOverviewKpis,
   SellerOverviewRecentOrder,
@@ -618,5 +620,98 @@ export const getUserOverview = async (
       reviewsWritten: Math.max(0, Math.trunc(toNumberValue(reviewsWritten))),
     },
     recentOrders: (orderFacet.recent ?? []).map(toUserRecentOrder),
+  };
+};
+
+/**
+ * Platform-wide admin overview, computed with MongoDB aggregations/counts:
+ * users, approved/pending sellers, listings, paid order revenue, and
+ * category usage. Only admins may access these platform metrics.
+ */
+export const getAdminOverview = async (
+  req: Request,
+): Promise<AdminOverviewData> => {
+  if (!req.user) {
+    throw new AppError(401, "Unauthorized. Please sign in.");
+  }
+
+  if (req.user.role !== "admin") {
+    throw new AppError(403, "Only admins can view the admin overview.");
+  }
+
+  const [
+    totalUsers,
+    bannedUsers,
+    totalSellers,
+    approvedSellers,
+    pendingSellers,
+    totalListings,
+    pendingListings,
+    totalOrders,
+    paidOrders,
+    totalCategories,
+    activeCategories,
+    revenueRows,
+  ] = await Promise.all([
+    userCollection.countDocuments({ role: "user" }),
+    userCollection.countDocuments({ role: "user", isBanned: true }),
+    userCollection.countDocuments({ role: "seller" }),
+    userCollection.countDocuments({
+      role: "seller",
+      sellerStatus: "approved",
+    }),
+    userCollection.countDocuments({
+      role: "seller",
+      sellerStatus: "pending",
+    }),
+    listingsCollection.countDocuments(),
+    listingsCollection.countDocuments({ status: "pending" }),
+    ordersCollection.countDocuments(),
+    ordersCollection.countDocuments({
+      paymentStatus: "paid",
+      status: { $nin: ["cancelled", "refunded"] },
+    }),
+    categoriesCollection.countDocuments(),
+    categoriesCollection.countDocuments({ isActive: true }),
+    ordersCollection
+      .aggregate<{ revenue?: unknown }>([
+        {
+          $group: {
+            _id: null,
+            revenue: {
+              $sum: {
+                $cond: [
+                  REVENUE_CONDITION,
+                  { $ifNull: ["$totalAmount", 0] },
+                  0,
+                ],
+              },
+            },
+          },
+        },
+      ])
+      .toArray(),
+  ]);
+
+  const platformRevenue = Math.max(
+    0,
+    toNumberValue(revenueRows[0]?.revenue),
+  );
+
+  return {
+    kpis: {
+      totalUsers: Math.max(0, Math.trunc(totalUsers)),
+      bannedUsers: Math.max(0, Math.trunc(bannedUsers)),
+      totalSellers: Math.max(0, Math.trunc(totalSellers)),
+      approvedSellers: Math.max(0, Math.trunc(approvedSellers)),
+      pendingSellers: Math.max(0, Math.trunc(pendingSellers)),
+      totalListings: Math.max(0, Math.trunc(totalListings)),
+      pendingListings: Math.max(0, Math.trunc(pendingListings)),
+      totalOrders: Math.max(0, Math.trunc(totalOrders)),
+      paidOrders: Math.max(0, Math.trunc(paidOrders)),
+      platformRevenue,
+      totalCategories: Math.max(0, Math.trunc(totalCategories)),
+      activeCategories: Math.max(0, Math.trunc(activeCategories)),
+    },
   };
 };

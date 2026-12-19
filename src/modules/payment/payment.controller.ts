@@ -1,5 +1,9 @@
 import { Request, Response, NextFunction } from "express";
-import { handleSuccessfulPayment, initPayment } from "./payment.service.js";
+import {
+  getAdminTransactions,
+  handleSuccessfulPayment,
+  initPayment,
+} from "./payment.service.js";
 import Stripe from "stripe";
 import stripe from "../../config/stripe.js";
 
@@ -26,6 +30,24 @@ export const initPaymentController = async (
     return res.status(200).json({
       success: true,
       message: "Payment session created successfully",
+      data: result,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+export const getAdminTransactionsController = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const result = await getAdminTransactions(req);
+
+    return res.status(200).json({
+      success: true,
+      message: "Admin transactions retrieved successfully",
       data: result,
     });
   } catch (error) {

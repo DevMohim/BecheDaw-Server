@@ -5,6 +5,7 @@ import { z } from "zod";
 import {
   listingsCollection,
   ordersCollection,
+  paymentsCollection,
   userCollection,
 } from "../../config/collections.js";
 import AppError from "../../errors/appError.js";
@@ -891,4 +892,451 @@ export const updateOrderStatus = async (
     paymentStatus,
     updatedAt: toIsoString(updated.updatedAt) || now.toISOString(),
   };
+};
+
+export interface AdminOrderPayment {
+  transactionId: string;
+  method: string;
+  status: string;
+  amount: number;
+  paidAt: string;
+  createdAt: string;
+}
+
+export interface AdminOrderItem {
+  orderId: string;
+  listingId: string;
+  listingTitle: string;
+  listingImage: string | null;
+  buyerId: string;
+  buyerName: string;
+  buyerEmail: string;
+  buyerPhone: string;
+  shippingAddress: string;
+  deliveryNote: string;
+  sellerId: string;
+  sellerName: string;
+  sellerEmail: string;
+  sellerBusinessName: string;
+  sellerPhone: string;
+  itemPrice: number;
+  deliveryFee: number;
+  totalAmount: number;
+  status: OrderStatus;
+  paymentStatus: OrderPaymentStatus;
+  payment: AdminOrderPayment | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminOrdersSummary {
+  totalOrders: number;
+  pendingOrders: number;
+  confirmedOrders: number;
+  shippedOrders: number;
+  deliveredOrders: number;
+  cancelledOrders: number;
+  refundedOrders: number;
+  paidOrders: number;
+  unpaidOrders: number;
+  platformRevenue: number;
+}
+
+export interface AdminOrdersResult {
+  orders: AdminOrderItem[];
+  summary: AdminOrdersSummary;
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}
+
+interface RawAdminPayment {
+  transactionId?: unknown;
+  method?: unknown;
+  status?: unknown;
+  amount?: unknown;
+  paidAt?: unknown;
+  createdAt?: unknown;
+}
+
+interface RawAdminOrder {
+  _id?: unknown;
+  listingId?: unknown;
+  listingTitle?: unknown;
+  listingImage?: unknown;
+  listingDocTitle?: unknown;
+  listingDocImage?: unknown;
+  buyerId?: unknown;
+  buyerName?: unknown;
+  buyerPhone?: unknown;
+  buyerDocName?: unknown;
+  buyerDocEmail?: unknown;
+  buyerDocPhone?: unknown;
+  sellerId?: unknown;
+  sellerDocName?: unknown;
+  sellerDocEmail?: unknown;
+  sellerDocBusinessName?: unknown;
+  sellerDocPhone?: unknown;
+  itemPrice?: unknown;
+  deliveryFee?: unknown;
+  totalAmount?: unknown;
+  status?: unknown;
+  paymentStatus?: unknown;
+  shippingAddress?: unknown;
+  deliveryNote?: unknown;
+  paymentDoc?: RawAdminPayment | null;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+interface RawAdminOrdersSummary {
+  totalOrders?: unknown;
+  pendingOrders?: unknown;
+  confirmedOrders?: unknown;
+  shippedOrders?: unknown;
+  deliveredOrders?: unknown;
+  cancelledOrders?: unknown;
+  refundedOrders?: unknown;
+  paidOrders?: unknown;
+  unpaidOrders?: unknown;
+  platformRevenue?: unknown;
+}
+
+const EMPTY_ADMIN_ORDERS_SUMMARY: AdminOrdersSummary = {
+  totalOrders: 0,
+  pendingOrders: 0,
+  confirmedOrders: 0,
+  shippedOrders: 0,
+  deliveredOrders: 0,
+  cancelledOrders: 0,
+  refundedOrders: 0,
+  paidOrders: 0,
+  unpaidOrders: 0,
+  platformRevenue: 0,
+};
+
+const toAdminOrder = (raw: RawAdminOrder): AdminOrderItem => {
+  const listingTitle =
+    toStringValue(raw.listingDocTitle).trim() ||
+    toStringValue(raw.listingTitle).trim() ||
+    "Listing unavailable";
+
+  const listingImage =
+    getImageUrl(raw.listingDocImage) ?? getImageUrl(raw.listingImage);
+
+  const rawStatus = toStringValue(raw.status);
+  const status: OrderStatus = (ORDER_STATUSES as readonly string[]).includes(
+    rawStatus,
+  )
+    ? (rawStatus as OrderStatus)
+    : "pending";
+
+  const rawPaymentStatus = toStringValue(raw.paymentStatus);
+  const paymentStatus: OrderPaymentStatus = (
+    ORDER_PAYMENT_STATUSES as readonly string[]
+  ).includes(rawPaymentStatus)
+    ? (rawPaymentStatus as OrderPaymentStatus)
+    : "unpaid";
+
+  const rawPayment = raw.paymentDoc;
+  const hasPaymentRecord =
+    Boolean(rawPayment) &&
+    (Boolean(toStringValue(rawPayment?.transactionId).trim()) ||
+      Boolean(toStringValue(rawPayment?.status).trim()));
+
+  const payment: AdminOrderPayment | null = hasPaymentRecord
+    ? {
+        transactionId: toStringValue(rawPayment?.transactionId),
+        method: toStringValue(rawPayment?.method),
+        status: toStringValue(rawPayment?.status),
+        amount: toNumberValue(rawPayment?.amount),
+        paidAt: toIsoString(rawPayment?.paidAt),
+        createdAt: toIsoString(rawPayment?.createdAt),
+      }
+    : null;
+
+  return {
+    orderId: toIdString(raw._id),
+    listingId: toIdString(raw.listingId),
+    listingTitle,
+    listingImage,
+    buyerId: toIdString(raw.buyerId),
+    buyerName:
+      toStringValue(raw.buyerDocName).trim() ||
+      toStringValue(raw.buyerName).trim() ||
+      "Buyer unavailable",
+    buyerEmail: toStringValue(raw.buyerDocEmail).trim(),
+    buyerPhone:
+      toStringValue(raw.buyerPhone).trim() ||
+      toStringValue(raw.buyerDocPhone).trim(),
+    shippingAddress: toStringValue(raw.shippingAddress),
+    deliveryNote: toStringValue(raw.deliveryNote),
+    sellerId: toIdString(raw.sellerId),
+    sellerName: toStringValue(raw.sellerDocName).trim() || "Seller unavailable",
+    sellerEmail: toStringValue(raw.sellerDocEmail).trim(),
+    sellerBusinessName: toStringValue(raw.sellerDocBusinessName).trim(),
+    sellerPhone: toStringValue(raw.sellerDocPhone).trim(),
+    itemPrice: toNumberValue(raw.itemPrice),
+    deliveryFee: toNumberValue(raw.deliveryFee),
+    totalAmount: toNumberValue(raw.totalAmount),
+    status,
+    paymentStatus,
+    payment,
+    createdAt: toIsoString(raw.createdAt),
+    updatedAt: toIsoString(raw.updatedAt),
+  };
+};
+
+const toNonNegativeInt = (value: unknown): number =>
+  Math.max(0, Math.trunc(toNumberValue(value)));
+
+const toAdminOrdersSummary = (
+  raw?: RawAdminOrdersSummary,
+): AdminOrdersSummary => ({
+  totalOrders: toNonNegativeInt(raw?.totalOrders),
+  pendingOrders: toNonNegativeInt(raw?.pendingOrders),
+  confirmedOrders: toNonNegativeInt(raw?.confirmedOrders),
+  shippedOrders: toNonNegativeInt(raw?.shippedOrders),
+  deliveredOrders: toNonNegativeInt(raw?.deliveredOrders),
+  cancelledOrders: toNonNegativeInt(raw?.cancelledOrders),
+  refundedOrders: toNonNegativeInt(raw?.refundedOrders),
+  paidOrders: toNonNegativeInt(raw?.paidOrders),
+  unpaidOrders: toNonNegativeInt(raw?.unpaidOrders),
+  platformRevenue: Math.max(0, toNumberValue(raw?.platformRevenue)),
+});
+
+/**
+ * Admin-only, platform-wide order monitor. Enriches every order with listing,
+ * buyer, seller, and payment records, while summary counts stay global and
+ * search/status/payment filters + pagination are applied in MongoDB.
+ */
+export const getAdminOrders = async (req: Request): Promise<AdminOrdersResult> => {
+  if (!req.user) {
+    throw new AppError(401, "Unauthorized. Please sign in.");
+  }
+
+  if (req.user.role !== "admin") {
+    throw new AppError(403, "Only admins can view platform orders.");
+  }
+
+  const rawStatus = getQueryString(req.query.status).toLowerCase();
+  const status = (ORDER_STATUSES as readonly string[]).includes(rawStatus)
+    ? (rawStatus as OrderStatus)
+    : "";
+
+  const rawPaymentStatus = getQueryString(req.query.paymentStatus).toLowerCase();
+  const paymentStatus = (
+    ORDER_PAYMENT_STATUSES as readonly string[]
+  ).includes(rawPaymentStatus)
+    ? (rawPaymentStatus as OrderPaymentStatus)
+    : "";
+
+  const q = getQueryString(req.query.q).replace(/^#/, "").trim().slice(0, 100);
+
+  const rawPage = Number(getQueryString(req.query.page));
+  const page =
+    Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+
+  const rawLimit = Number(getQueryString(req.query.limit));
+  const limit =
+    Number.isFinite(rawLimit) && rawLimit >= 1
+      ? Math.min(50, Math.floor(rawLimit))
+      : 10;
+
+  const filterStages: Document[] = [];
+
+  const filterMatch: Document = {};
+  if (status) filterMatch.status = status;
+  if (paymentStatus) filterMatch.paymentStatus = paymentStatus;
+  if (Object.keys(filterMatch).length > 0) {
+    filterStages.push({ $match: filterMatch });
+  }
+
+  if (q) {
+    const regex = new RegExp(escapeRegex(q), "i");
+    const searchConditions: Document[] = [
+      { listingTitle: regex },
+      { buyerName: regex },
+      { buyerPhone: regex },
+      { shippingAddress: regex },
+      { "listingDoc.title": regex },
+      { "buyerDoc.name": regex },
+      { "buyerDoc.email": regex },
+      { "sellerDoc.name": regex },
+      { "sellerDoc.email": regex },
+      { "sellerDoc.businessName": regex },
+    ];
+
+    if (/^[a-f\d]{24}$/i.test(q)) {
+      searchConditions.push({ _id: new ObjectId(q) });
+    }
+
+    filterStages.push({ $match: { $or: searchConditions } });
+  }
+
+  const pipeline: Document[] = [
+    {
+      $lookup: {
+        from: listingsCollection.collectionName,
+        localField: "listingId",
+        foreignField: "_id",
+        as: "listingDoc",
+      },
+    },
+    { $unwind: { path: "$listingDoc", preserveNullAndEmptyArrays: true } },
+    {
+      $lookup: {
+        from: userCollection.collectionName,
+        localField: "buyerId",
+        foreignField: "_id",
+        as: "buyerDoc",
+      },
+    },
+    { $unwind: { path: "$buyerDoc", preserveNullAndEmptyArrays: true } },
+    {
+      $lookup: {
+        from: userCollection.collectionName,
+        localField: "sellerId",
+        foreignField: "_id",
+        as: "sellerDoc",
+      },
+    },
+    { $unwind: { path: "$sellerDoc", preserveNullAndEmptyArrays: true } },
+    {
+      $lookup: {
+        from: paymentsCollection.collectionName,
+        let: { orderId: "$_id" },
+        pipeline: [
+          { $match: { $expr: { $eq: ["$orderId", "$$orderId"] } } },
+          { $sort: { createdAt: -1, _id: -1 } },
+          { $limit: 1 },
+        ],
+        as: "paymentDocs",
+      },
+    },
+    {
+      $unwind: { path: "$paymentDocs", preserveNullAndEmptyArrays: true },
+    },
+    {
+      $addFields: {
+        paymentDoc: "$paymentDocs",
+      },
+    },
+    {
+      $facet: {
+        summary: [
+          {
+            $group: {
+              _id: null,
+              totalOrders: { $sum: 1 },
+              pendingOrders: {
+                $sum: { $cond: [{ $eq: ["$status", "pending"] }, 1, 0] },
+              },
+              confirmedOrders: {
+                $sum: { $cond: [{ $eq: ["$status", "confirmed"] }, 1, 0] },
+              },
+              shippedOrders: {
+                $sum: { $cond: [{ $eq: ["$status", "shipped"] }, 1, 0] },
+              },
+              deliveredOrders: {
+                $sum: { $cond: [{ $eq: ["$status", "delivered"] }, 1, 0] },
+              },
+              cancelledOrders: {
+                $sum: { $cond: [{ $eq: ["$status", "cancelled"] }, 1, 0] },
+              },
+              refundedOrders: {
+                $sum: { $cond: [{ $eq: ["$status", "refunded"] }, 1, 0] },
+              },
+              paidOrders: {
+                $sum: { $cond: [{ $eq: ["$paymentStatus", "paid"] }, 1, 0] },
+              },
+              unpaidOrders: {
+                $sum: { $cond: [{ $eq: ["$paymentStatus", "unpaid"] }, 1, 0] },
+              },
+              platformRevenue: {
+                $sum: {
+                  $cond: [
+                    {
+                      $and: [
+                        { $eq: ["$paymentStatus", "paid"] },
+                        {
+                          $not: [
+                            { $in: ["$status", ["cancelled", "refunded"]] },
+                          ],
+                        },
+                      ],
+                    },
+                    { $ifNull: ["$totalAmount", 0] },
+                    0,
+                  ],
+                },
+              },
+            },
+          },
+        ],
+        meta: [...filterStages, { $count: "total" }],
+        orders: [
+          ...filterStages,
+          { $sort: { createdAt: -1, _id: -1 } },
+          { $skip: (page - 1) * limit },
+          { $limit: limit },
+          {
+            $project: {
+              _id: 1,
+              listingId: 1,
+              listingTitle: 1,
+              listingImage: 1,
+              listingDocTitle: "$listingDoc.title",
+              listingDocImage: { $arrayElemAt: ["$listingDoc.images", 0] },
+              buyerId: 1,
+              buyerName: 1,
+              buyerPhone: 1,
+              buyerDocName: "$buyerDoc.name",
+              buyerDocEmail: "$buyerDoc.email",
+              buyerDocPhone: "$buyerDoc.phone",
+              sellerId: 1,
+              sellerDocName: "$sellerDoc.name",
+              sellerDocEmail: "$sellerDoc.email",
+              sellerDocBusinessName: "$sellerDoc.businessName",
+              sellerDocPhone: "$sellerDoc.phone",
+              itemPrice: 1,
+              deliveryFee: 1,
+              totalAmount: 1,
+              status: 1,
+              paymentStatus: 1,
+              shippingAddress: 1,
+              deliveryNote: 1,
+              paymentDoc: {
+                transactionId: "$paymentDoc.transactionId",
+                method: "$paymentDoc.method",
+                status: "$paymentDoc.status",
+                amount: "$paymentDoc.amount",
+                paidAt: "$paymentDoc.paidAt",
+                createdAt: "$paymentDoc.createdAt",
+              },
+              createdAt: 1,
+              updatedAt: 1,
+            },
+          },
+        ],
+      },
+    },
+  ];
+
+  const rows = await ordersCollection.aggregate(pipeline).toArray();
+  const facet = (rows[0] ?? {}) as {
+    orders?: RawAdminOrder[];
+    meta?: { total?: number }[];
+    summary?: RawAdminOrdersSummary[];
+  };
+
+  const orders = (facet.orders ?? []).map(toAdminOrder);
+  const summary = facet.summary?.[0]
+    ? toAdminOrdersSummary(facet.summary[0])
+    : { ...EMPTY_ADMIN_ORDERS_SUMMARY };
+  const total = Number(facet.meta?.[0]?.total ?? 0) || 0;
+  const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
+
+  return { orders, summary, total, page, limit, totalPages };
 };

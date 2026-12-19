@@ -1,11 +1,13 @@
 import { Router } from "express";
 
 import {
+  requireAdmin,
   requireApprovedSeller,
   verifyAuth,
 } from "../../middlewares/auth.middlewares.js";
 import {
   createOrder,
+  getAdminOrders,
   getMyOrders,
   getSellerSales,
   getOrderById,
@@ -23,6 +25,8 @@ orderRouter.get(
   requireApprovedSeller,
   getSellerSales,
 );
+// Admin monitor must stay above the `/:id` route.
+orderRouter.get("/admin", verifyAuth, requireAdmin, getAdminOrders);
 orderRouter.get("/:id", verifyAuth, getOrderById);
 orderRouter.patch(
   "/:id/status",

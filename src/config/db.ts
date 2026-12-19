@@ -71,6 +71,10 @@ const createIndexes = async () => {
 
   await wishListsCollection.createIndex({ userId: 1, createdAt: -1 });
 
+  const categoriesCollection = db.collection("categories");
+
+  await categoriesCollection.createIndex({ slug: 1 }, { unique: true });
+
   console.log("Database Indexes Created");
 };
 

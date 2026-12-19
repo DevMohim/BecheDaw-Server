@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 
 import {
   createOrder as createOrderService,
+  getAdminOrders as getAdminOrdersService,
   getMyOrders as getMyOrdersService,
   getSellerSales as getSellerSalesService,
   getOrderById as getOrderByIdService,
@@ -45,6 +46,16 @@ export const getOrderById = async (req: Request, res: Response) => {
     success: true,
     message: "Order retrieved successfully",
     data: order,
+  });
+};
+
+export const getAdminOrders = async (req: Request, res: Response) => {
+  const result = await getAdminOrdersService(req);
+
+  return res.status(200).json({
+    success: true,
+    message: "Admin orders retrieved successfully",
+    data: result,
   });
 };
 

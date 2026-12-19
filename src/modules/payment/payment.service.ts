@@ -1,4 +1,5 @@
-import { ObjectId } from "mongodb";
+import type { Request } from "express";
+import { ObjectId, type Document } from "mongodb";
 import Stripe from "stripe";
 import stripe from "../../config/stripe.js";
 import { client } from "../../config/db.js";
@@ -6,9 +7,16 @@ import {
   listingsCollection,
   ordersCollection,
   paymentsCollection,
+  userCollection,
 } from "../../config/collections.js";
 import AppError from "../../errors/appError.js";
 import type { OrderDoc } from "../order/order.interface.js";
+import {
+  PAYMENT_METHODS,
+  PAYMENT_STATUSES,
+  type PaymentMethod,
+  type PaymentStatus,
+} from "./payment.interface.js";
 
 /**
  * Stripe currency for checkout. BDT is used for now.
@@ -381,4 +389,454 @@ export const handleSuccessfulPayment = async (
     // 11. End MongoDB session
     await mongoSession.endSession();
   }
+};
+
+export interface AdminTransactionItem {
+  transactionId: string;
+  paymentId: string;
+  orderId: string;
+  amount: number;
+  method: string;
+  status: PaymentStatus;
+  gatewayIntent: string;
+  gatewayStatus: string;
+  buyerId: string;
+  buyerName: string;
+  buyerEmail: string;
+  buyerPhone: string;
+  orderFound: boolean;
+  listingId: string;
+  listingTitle: string;
+  listingImage: string | null;
+  orderStatus: string;
+  orderPaymentStatus: string;
+  orderTotalAmount: number;
+  sellerId: string;
+  sellerName: string;
+  sellerBusinessName: string;
+  sellerEmail: string;
+  createdAt: string;
+  updatedAt: string;
+  paidAt: string;
+}
+
+export interface AdminTransactionsSummary {
+  totalTransactions: number;
+  paidTransactions: number;
+  pendingTransactions: number;
+  failedTransactions: number;
+  refundedTransactions: number;
+  collectedAmount: number;
+}
+
+export interface AdminTransactionsResult {
+  transactions: AdminTransactionItem[];
+  summary: AdminTransactionsSummary;
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}
+
+interface RawAdminTransaction {
+  _id?: unknown;
+  orderId?: unknown;
+  buyerId?: unknown;
+  transactionId?: unknown;
+  amount?: unknown;
+  method?: unknown;
+  status?: unknown;
+  gatewayResponse?: {
+    paymentIntent?: unknown;
+    paymentStatus?: unknown;
+  } | null;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  paidAt?: unknown;
+  orderDoc?: {
+    _id?: unknown;
+    status?: unknown;
+    paymentStatus?: unknown;
+    totalAmount?: unknown;
+    listingId?: unknown;
+    sellerId?: unknown;
+    listingTitle?: unknown;
+    listingImage?: unknown;
+    buyerName?: unknown;
+    buyerPhone?: unknown;
+  } | null;
+  buyerDoc?: {
+    name?: unknown;
+    email?: unknown;
+    phone?: unknown;
+  } | null;
+  sellerDoc?: {
+    name?: unknown;
+    email?: unknown;
+    businessName?: unknown;
+    phone?: unknown;
+  } | null;
+  listingDoc?: {
+    title?: unknown;
+    images?: unknown;
+  } | null;
+}
+
+interface RawAdminTransactionsSummary {
+  totalTransactions?: unknown;
+  paidTransactions?: unknown;
+  pendingTransactions?: unknown;
+  failedTransactions?: unknown;
+  refundedTransactions?: unknown;
+  collectedAmount?: unknown;
+}
+
+const EMPTY_ADMIN_TRANSACTIONS_SUMMARY: AdminTransactionsSummary = {
+  totalTransactions: 0,
+  paidTransactions: 0,
+  pendingTransactions: 0,
+  failedTransactions: 0,
+  refundedTransactions: 0,
+  collectedAmount: 0,
+};
+
+const getQueryString = (value: unknown): string => {
+  if (typeof value === "string") return value.trim();
+  if (Array.isArray(value) && typeof value[0] === "string") {
+    return value[0].trim();
+  }
+  return "";
+};
+
+const escapeRegex = (value: string): string =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const toIdString = (value: unknown): string => {
+  if (typeof value === "string") return value;
+  if (value instanceof ObjectId) return value.toHexString();
+  if (value && typeof value === "object" && "$oid" in value) {
+    return String((value as { $oid: unknown }).$oid);
+  }
+  return "";
+};
+
+const toIsoString = (value: unknown): string => {
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === "string") return value;
+  return "";
+};
+
+const toStringValue = (value: unknown): string =>
+  typeof value === "string" ? value : "";
+
+const toNumberValue = (value: unknown): number => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
+const getImageUrl = (value: unknown): string | null => {
+  if (typeof value === "string") return value.trim() || null;
+  if (value && typeof value === "object" && "url" in value) {
+    const url = (value as { url?: unknown }).url;
+    return typeof url === "string" && url.trim() ? url.trim() : null;
+  }
+  return null;
+};
+
+const toNonNegativeInt = (value: unknown): number =>
+  Math.max(0, Math.trunc(toNumberValue(value)));
+
+const toAdminTransaction = (raw: RawAdminTransaction): AdminTransactionItem => {
+  const rawStatus = toStringValue(raw.status).toLowerCase();
+  const status: PaymentStatus = (
+    PAYMENT_STATUSES as readonly string[]
+  ).includes(rawStatus)
+    ? (rawStatus as PaymentStatus)
+    : "pending";
+
+  const rawMethod = toStringValue(raw.method).toLowerCase();
+  const method = (PAYMENT_METHODS as readonly string[]).includes(rawMethod)
+    ? rawMethod
+    : rawMethod || "unknown";
+
+  const orderDoc = raw.orderDoc ?? null;
+  const orderDocId = toIdString(orderDoc?._id);
+  const orderFound = Boolean(
+    orderDocId || toStringValue(orderDoc?.status).trim(),
+  );
+
+  const firstListingImage = Array.isArray(raw.listingDoc?.images)
+    ? raw.listingDoc.images[0]
+    : null;
+
+  const listingTitle =
+    toStringValue(raw.listingDoc?.title).trim() ||
+    toStringValue(orderDoc?.listingTitle).trim() ||
+    "Listing unavailable";
+
+  const listingImage =
+    getImageUrl(firstListingImage) ?? getImageUrl(orderDoc?.listingImage);
+
+  const orderStatus = toStringValue(orderDoc?.status).toLowerCase();
+  const orderPaymentStatus = toStringValue(orderDoc?.paymentStatus).toLowerCase();
+
+  return {
+    transactionId: toStringValue(raw.transactionId).trim(),
+    paymentId: toIdString(raw._id),
+    orderId: toIdString(raw.orderId),
+    amount: toNumberValue(raw.amount),
+    method,
+    status,
+    gatewayIntent: toStringValue(raw.gatewayResponse?.paymentIntent).trim(),
+    gatewayStatus: toStringValue(raw.gatewayResponse?.paymentStatus).trim(),
+    buyerId: toIdString(raw.buyerId),
+    buyerName:
+      toStringValue(raw.buyerDoc?.name).trim() ||
+      toStringValue(orderDoc?.buyerName).trim() ||
+      "Buyer unavailable",
+    buyerEmail: toStringValue(raw.buyerDoc?.email).trim(),
+    buyerPhone:
+      toStringValue(raw.buyerDoc?.phone).trim() ||
+      toStringValue(orderDoc?.buyerPhone).trim(),
+    orderFound,
+    listingId: toIdString(orderDoc?.listingId),
+    listingTitle,
+    listingImage,
+    orderStatus,
+    orderPaymentStatus,
+    orderTotalAmount: toNumberValue(orderDoc?.totalAmount),
+    sellerId: toIdString(orderDoc?.sellerId),
+    sellerName: toStringValue(raw.sellerDoc?.name).trim(),
+    sellerBusinessName: toStringValue(raw.sellerDoc?.businessName).trim(),
+    sellerEmail: toStringValue(raw.sellerDoc?.email).trim(),
+    createdAt: toIsoString(raw.createdAt),
+    updatedAt: toIsoString(raw.updatedAt),
+    paidAt: toIsoString(raw.paidAt),
+  };
+};
+
+const toAdminTransactionsSummary = (
+  raw?: RawAdminTransactionsSummary,
+): AdminTransactionsSummary => ({
+  totalTransactions: toNonNegativeInt(raw?.totalTransactions),
+  paidTransactions: toNonNegativeInt(raw?.paidTransactions),
+  pendingTransactions: toNonNegativeInt(raw?.pendingTransactions),
+  failedTransactions: toNonNegativeInt(raw?.failedTransactions),
+  refundedTransactions: toNonNegativeInt(raw?.refundedTransactions),
+  collectedAmount: Math.max(0, toNumberValue(raw?.collectedAmount)),
+});
+
+/**
+ * Admin-only payment/transaction monitor. Payments are enriched with their
+ * linked order, listing, buyer, and seller, while every lookup keeps missing
+ * relations intact so abandoned checkouts remain visible. Search, status,
+ * method, and pagination all run in MongoDB.
+ */
+export const getAdminTransactions = async (
+  req: Request,
+): Promise<AdminTransactionsResult> => {
+  if (!req.user) {
+    throw new AppError(401, "Unauthorized. Please sign in.");
+  }
+
+  if (req.user.role !== "admin") {
+    throw new AppError(403, "Only admins can view platform transactions.");
+  }
+
+  const rawStatus = getQueryString(req.query.status).toLowerCase();
+  const status = (PAYMENT_STATUSES as readonly string[]).includes(rawStatus)
+    ? (rawStatus as PaymentStatus)
+    : "";
+
+  const rawMethod = getQueryString(req.query.method).toLowerCase();
+  const method = (PAYMENT_METHODS as readonly string[]).includes(rawMethod)
+    ? (rawMethod as PaymentMethod)
+    : "";
+
+  const q = getQueryString(req.query.q).replace(/^#/, "").trim().slice(0, 100);
+
+  const rawPage = Number(getQueryString(req.query.page));
+  const page =
+    Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+
+  const rawLimit = Number(getQueryString(req.query.limit));
+  const limit =
+    Number.isFinite(rawLimit) && rawLimit >= 1
+      ? Math.min(50, Math.floor(rawLimit))
+      : 10;
+
+  const filterStages: Document[] = [];
+
+  const filterMatch: Document = {};
+  if (status) filterMatch.status = status;
+  if (method) filterMatch.method = method;
+  if (Object.keys(filterMatch).length > 0) {
+    filterStages.push({ $match: filterMatch });
+  }
+
+  if (q) {
+    const regex = new RegExp(escapeRegex(q), "i");
+    const searchConditions: Document[] = [
+      { transactionId: regex },
+      { "gatewayResponse.paymentIntent": regex },
+      { "buyerDoc.name": regex },
+      { "buyerDoc.email": regex },
+      { "orderDoc.listingTitle": regex },
+      { "listingDoc.title": regex },
+      { "sellerDoc.name": regex },
+      { "sellerDoc.businessName": regex },
+    ];
+
+    if (/^[a-f\d]{24}$/i.test(q)) {
+      const objectId = new ObjectId(q);
+      searchConditions.push({ orderId: objectId }, { _id: objectId });
+    }
+
+    filterStages.push({ $match: { $or: searchConditions } });
+  }
+
+  const pipeline: Document[] = [
+    {
+      $lookup: {
+        from: ordersCollection.collectionName,
+        localField: "orderId",
+        foreignField: "_id",
+        as: "orderDocs",
+      },
+    },
+    { $unwind: { path: "$orderDocs", preserveNullAndEmptyArrays: true } },
+    {
+      $lookup: {
+        from: userCollection.collectionName,
+        localField: "buyerId",
+        foreignField: "_id",
+        as: "buyerDocs",
+      },
+    },
+    { $unwind: { path: "$buyerDocs", preserveNullAndEmptyArrays: true } },
+    {
+      $lookup: {
+        from: userCollection.collectionName,
+        localField: "orderDocs.sellerId",
+        foreignField: "_id",
+        as: "sellerDocs",
+      },
+    },
+    { $unwind: { path: "$sellerDocs", preserveNullAndEmptyArrays: true } },
+    {
+      $lookup: {
+        from: listingsCollection.collectionName,
+        localField: "orderDocs.listingId",
+        foreignField: "_id",
+        as: "listingDocs",
+      },
+    },
+    { $unwind: { path: "$listingDocs", preserveNullAndEmptyArrays: true } },
+    {
+      $addFields: {
+        orderDoc: "$orderDocs",
+        buyerDoc: "$buyerDocs",
+        sellerDoc: "$sellerDocs",
+        listingDoc: "$listingDocs",
+      },
+    },
+    {
+      $facet: {
+        summary: [
+          {
+            $group: {
+              _id: null,
+              totalTransactions: { $sum: 1 },
+              paidTransactions: {
+                $sum: { $cond: [{ $eq: ["$status", "paid"] }, 1, 0] },
+              },
+              pendingTransactions: {
+                $sum: { $cond: [{ $eq: ["$status", "pending"] }, 1, 0] },
+              },
+              failedTransactions: {
+                $sum: { $cond: [{ $eq: ["$status", "failed"] }, 1, 0] },
+              },
+              refundedTransactions: {
+                $sum: { $cond: [{ $eq: ["$status", "refunded"] }, 1, 0] },
+              },
+              collectedAmount: {
+                $sum: {
+                  $cond: [
+                    { $eq: ["$status", "paid"] },
+                    { $ifNull: ["$amount", 0] },
+                    0,
+                  ],
+                },
+              },
+            },
+          },
+        ],
+        meta: [...filterStages, { $count: "total" }],
+        transactions: [
+          ...filterStages,
+          { $sort: { createdAt: -1, _id: -1 } },
+          { $skip: (page - 1) * limit },
+          { $limit: limit },
+          {
+            $project: {
+              _id: 1,
+              orderId: 1,
+              buyerId: 1,
+              transactionId: 1,
+              amount: 1,
+              method: 1,
+              status: 1,
+              gatewayResponse: 1,
+              createdAt: 1,
+              updatedAt: 1,
+              paidAt: 1,
+              orderDoc: {
+                _id: "$orderDoc._id",
+                status: "$orderDoc.status",
+                paymentStatus: "$orderDoc.paymentStatus",
+                totalAmount: "$orderDoc.totalAmount",
+                listingId: "$orderDoc.listingId",
+                sellerId: "$orderDoc.sellerId",
+                listingTitle: "$orderDoc.listingTitle",
+                listingImage: "$orderDoc.listingImage",
+                buyerName: "$orderDoc.buyerName",
+                buyerPhone: "$orderDoc.buyerPhone",
+              },
+              buyerDoc: {
+                name: "$buyerDoc.name",
+                email: "$buyerDoc.email",
+                phone: "$buyerDoc.phone",
+              },
+              sellerDoc: {
+                name: "$sellerDoc.name",
+                email: "$sellerDoc.email",
+                businessName: "$sellerDoc.businessName",
+                phone: "$sellerDoc.phone",
+              },
+              listingDoc: {
+                title: "$listingDoc.title",
+                images: "$listingDoc.images",
+              },
+            },
+          },
+        ],
+      },
+    },
+  ];
+
+  const rows = await paymentsCollection.aggregate(pipeline).toArray();
+  const facet = (rows[0] ?? {}) as {
+    transactions?: RawAdminTransaction[];
+    meta?: { total?: number }[];
+    summary?: RawAdminTransactionsSummary[];
+  };
+
+  const transactions = (facet.transactions ?? []).map(toAdminTransaction);
+  const summary = facet.summary?.[0]
+    ? toAdminTransactionsSummary(facet.summary[0])
+    : { ...EMPTY_ADMIN_TRANSACTIONS_SUMMARY };
+  const total = Number(facet.meta?.[0]?.total ?? 0) || 0;
+  const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
+
+  return { transactions, summary, total, page, limit, totalPages };
 };
