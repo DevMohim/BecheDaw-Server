@@ -1,9 +1,8 @@
 import { Router } from "express";
 import upload from "../../middlewares/upload.middlewares.js";
 import {
-  requireAdmin,
-  requireApprovedSeller,
-  verifyAuth,
+  requiredRole,
+  verifyToken,
 } from "../../middlewares/auth.middlewares.js";
 import {
   createListing,
@@ -21,24 +20,44 @@ const listingRouter = Router();
 listingRouter.get("/", getPublicListings);
 
 // Admin listing browser
-listingRouter.get("/admin", verifyAuth, requireAdmin, getAdminListings);
+listingRouter.get(
+  "/admin",
+  verifyToken,
+  requiredRole("admin"),
+  getAdminListings,
+);
 
 // Seller's own listings
-listingRouter.get("/mine", verifyAuth, requireApprovedSeller, getMyListings);
+listingRouter.get(
+  "/mine",
+  verifyToken,
+  requiredRole("seller"),
+  getMyListings,
+);
 
 //get single listing
-listingRouter.get('/:id' , getSingleListings)
+listingRouter.get("/:id", getSingleListings);
 
 // Admin moderation (approve/reject/feature)
-listingRouter.patch("/:id", verifyAuth, requireAdmin, updateListingByAdmin);
+listingRouter.patch(
+  "/:id",
+  verifyToken,
+  requiredRole("admin"),
+  updateListingByAdmin,
+);
 
-// Admin can delete any listing; sellers only their own pending/rejected ones.
-listingRouter.delete("/:id", verifyAuth, deleteListing);
+// Admin can delete any listing; approved sellers only their own pending/rejected ones.
+listingRouter.delete(
+  "/:id",
+  verifyToken,
+  requiredRole("admin", "seller"),
+  deleteListing,
+);
 
 listingRouter.post(
   "/",
-  verifyAuth,
-  requireApprovedSeller,
+  verifyToken,
+  requiredRole("seller"),
   upload.array("images", 5),
   createListing,
 );

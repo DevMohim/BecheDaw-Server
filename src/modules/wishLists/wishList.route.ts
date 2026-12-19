@@ -1,6 +1,9 @@
 import { Router } from "express";
 
-import { verifyAuth } from "../../middlewares/auth.middlewares.js";
+import {
+  requiredRole,
+  verifyToken,
+} from "../../middlewares/auth.middlewares.js";
 import {
   getWishlistCountHandler,
   getWishlistHandler,
@@ -10,7 +13,7 @@ import {
 const wishlistRouter = Router();
 
 // Every wishlist route is scoped to the signed-in user.
-wishlistRouter.use(verifyAuth);
+wishlistRouter.use(verifyToken, requiredRole("user", "seller", "admin"));
 
 // GET /api/v1/wishlist/count - Wishlist size for dashboard stats
 wishlistRouter.get("/count", getWishlistCountHandler);

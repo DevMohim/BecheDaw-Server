@@ -1,7 +1,10 @@
+export type AppRole = "user" | "seller" | "admin";
+
 export interface AuthenticatedUser {
   id: string;
-  role: string;
+  role: AppRole;
   sellerStatus?: string;
+  isBanned: boolean;
 }
 
 declare global {

@@ -1,9 +1,8 @@
 import { Router } from "express";
 
 import {
-  requireAdmin,
-  requireApprovedSeller,
-  verifyAuth,
+  requiredRole,
+  verifyToken,
 } from "../../middlewares/auth.middlewares.js";
 import {
   getAdminOverview,
@@ -15,17 +14,22 @@ const dashboardRouter = Router();
 
 dashboardRouter.get(
   "/seller/overview",
-  verifyAuth,
-  requireApprovedSeller,
+  verifyToken,
+  requiredRole("seller"),
   getSellerOverview,
 );
 
-dashboardRouter.get("/user/overview", verifyAuth, getUserOverview);
+dashboardRouter.get(
+  "/user/overview",
+  verifyToken,
+  requiredRole("user", "seller", "admin"),
+  getUserOverview,
+);
 
 dashboardRouter.get(
   "/admin/overview",
-  verifyAuth,
-  requireAdmin,
+  verifyToken,
+  requiredRole("admin"),
   getAdminOverview,
 );
 

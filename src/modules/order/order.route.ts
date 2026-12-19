@@ -1,9 +1,8 @@
 import { Router } from "express";
 
 import {
-  requireAdmin,
-  requireApprovedSeller,
-  verifyAuth,
+  requiredRole,
+  verifyToken,
 } from "../../middlewares/auth.middlewares.js";
 import {
   createOrder,
@@ -16,22 +15,47 @@ import {
 
 const orderRouter = Router();
 
-orderRouter.post("/", verifyAuth, createOrder);
-orderRouter.get("/my-orders", verifyAuth, getMyOrders);
-orderRouter.get("/mine", verifyAuth, getMyOrders);
+orderRouter.post(
+  "/",
+  verifyToken,
+  requiredRole("user", "seller", "admin"),
+  createOrder,
+);
+orderRouter.get(
+  "/my-orders",
+  verifyToken,
+  requiredRole("user", "seller", "admin"),
+  getMyOrders,
+);
+orderRouter.get(
+  "/mine",
+  verifyToken,
+  requiredRole("user", "seller", "admin"),
+  getMyOrders,
+);
 orderRouter.get(
   "/seller-sales",
-  verifyAuth,
-  requireApprovedSeller,
+  verifyToken,
+  requiredRole("seller"),
   getSellerSales,
 );
 // Admin monitor must stay above the `/:id` route.
-orderRouter.get("/admin", verifyAuth, requireAdmin, getAdminOrders);
-orderRouter.get("/:id", verifyAuth, getOrderById);
+orderRouter.get(
+  "/admin",
+  verifyToken,
+  requiredRole("admin"),
+  getAdminOrders,
+);
+orderRouter.get(
+  "/:id",
+  verifyToken,
+  requiredRole("user", "seller", "admin"),
+  getOrderById,
+);
 orderRouter.patch(
   "/:id/status",
-  verifyAuth,
-  requireApprovedSeller,
+  verifyToken,
+  requiredRole("seller"),
   updateOrderStatus,
 );
 

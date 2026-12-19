@@ -1,8 +1,8 @@
 import { Router } from "express";
 
 import {
-  requireAdmin,
-  verifyAuth,
+  requiredRole,
+  verifyToken,
 } from "../../middlewares/auth.middlewares.js";
 import {
   createCategory,
@@ -19,10 +19,25 @@ const categoryRouter = Router();
 categoryRouter.get("/", getCategories);
 
 // Admin category management. `/admin` must stay above the public `/:slug`.
-categoryRouter.get("/admin", verifyAuth, requireAdmin, getAdminCategories);
-categoryRouter.post("/", verifyAuth, requireAdmin, createCategory);
-categoryRouter.patch("/:id", verifyAuth, requireAdmin, updateCategory);
-categoryRouter.delete("/:id", verifyAuth, requireAdmin, deleteCategory);
+categoryRouter.get(
+  "/admin",
+  verifyToken,
+  requiredRole("admin"),
+  getAdminCategories,
+);
+categoryRouter.post("/", verifyToken, requiredRole("admin"), createCategory);
+categoryRouter.patch(
+  "/:id",
+  verifyToken,
+  requiredRole("admin"),
+  updateCategory,
+);
+categoryRouter.delete(
+  "/:id",
+  verifyToken,
+  requiredRole("admin"),
+  deleteCategory,
+);
 
 categoryRouter.get("/:slug", getCategoryBySlug);
 

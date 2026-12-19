@@ -1,8 +1,8 @@
 import { Router } from "express";
 
 import {
-  requireAdmin,
-  verifyAuth,
+  requiredRole,
+  verifyToken,
 } from "../../middlewares/auth.middlewares.js";
 import {
   getAdminSellerApplicationsController,
@@ -16,26 +16,28 @@ const sellerApplicationRouter = Router();
 // Signed-in applicant routes
 sellerApplicationRouter.get(
   "/me",
-  verifyAuth,
+  verifyToken,
+  requiredRole("user", "seller", "admin"),
   getMySellerApplicationController,
 );
 sellerApplicationRouter.post(
   "/",
-  verifyAuth,
+  verifyToken,
+  requiredRole("user", "seller", "admin"),
   submitSellerApplicationController,
 );
 
 // Admin review routes
 sellerApplicationRouter.get(
   "/admin",
-  verifyAuth,
-  requireAdmin,
+  verifyToken,
+  requiredRole("admin"),
   getAdminSellerApplicationsController,
 );
 sellerApplicationRouter.patch(
   "/admin/:id",
-  verifyAuth,
-  requireAdmin,
+  verifyToken,
+  requiredRole("admin"),
   reviewSellerApplicationController,
 );
 

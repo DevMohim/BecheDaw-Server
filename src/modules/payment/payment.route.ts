@@ -3,15 +3,23 @@ import {
   getAdminTransactionsController,
   initPaymentController,
 } from "./payment.controller.js";
-import { requireAdmin, verifyAuth } from "../../middlewares/auth.middlewares.js";
+import {
+  requiredRole,
+  verifyToken,
+} from "../../middlewares/auth.middlewares.js";
 
 const paymentRouter = Router();
 
-paymentRouter.post("/init", verifyAuth, initPaymentController);
+paymentRouter.post(
+  "/init",
+  verifyToken,
+  requiredRole("user", "seller", "admin"),
+  initPaymentController,
+);
 paymentRouter.get(
   "/admin",
-  verifyAuth,
-  requireAdmin,
+  verifyToken,
+  requiredRole("admin"),
   getAdminTransactionsController,
 );
 
