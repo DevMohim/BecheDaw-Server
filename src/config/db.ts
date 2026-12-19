@@ -75,6 +75,21 @@ const createIndexes = async () => {
 
   await categoriesCollection.createIndex({ slug: 1 }, { unique: true });
 
+  const sellerApplicationsCollection = db.collection(
+    "sellerApplications",
+  );
+
+  // One current application per user; rejected applicants can reapply.
+  await sellerApplicationsCollection.createIndex(
+    { userId: 1 },
+    { unique: true },
+  );
+
+  await sellerApplicationsCollection.createIndex({
+    status: 1,
+    submittedAt: -1,
+  });
+
   console.log("Database Indexes Created");
 };
 

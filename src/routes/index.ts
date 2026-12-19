@@ -7,6 +7,7 @@ import orderRouter from "../modules/order/order.route.js";
 import paymentRouter from "../modules/payment/payment.route.js";
 import dashboardRouter from "../modules/dashboard/dashboard.route.js";
 import wishlistRouter from "../modules/wishLists/wishList.route.js";
+import sellerApplicationRouter from "../modules/sellerApplication/sellerApplication.route.js";
 
 const apiRouter = Router();
 
@@ -18,5 +19,6 @@ apiRouter.use("/orders", orderRouter);
 apiRouter.use("/payments", paymentRouter);
 apiRouter.use("/dashboard", dashboardRouter);
 apiRouter.use("/wishlist", wishlistRouter);
+apiRouter.use("/seller-applications", sellerApplicationRouter);
 
 export default apiRouter;

@@ -7,3 +7,4 @@ export const ordersCollection = db.collection("orders");
 export const paymentsCollection = db.collection("payments");
 export const wishListsCollection = db.collection('wishLists')
 export const reviewsCollection = db.collection("reviews");
+export const sellerApplicationsCollection = db.collection("sellerApplications");
