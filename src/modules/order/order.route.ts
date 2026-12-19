@@ -11,6 +11,7 @@ import {
   getSellerSales,
   getOrderById,
   updateOrderStatus,
+  markOrderDelivered,
 } from "./order.controller.js";
 
 const orderRouter = Router();
@@ -57,6 +58,12 @@ orderRouter.patch(
   verifyToken,
   requiredRole("seller"),
   updateOrderStatus,
+);
+orderRouter.patch(
+  "/:id/deliver",
+  verifyToken,
+  requiredRole("user", "seller", "admin"),
+  markOrderDelivered,
 );
 
 export default orderRouter;

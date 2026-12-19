@@ -3,13 +3,16 @@ import { ObjectId, type Document } from "mongodb";
 import { z } from "zod";
 
 import {
+  categoriesCollection,
   listingsCollection,
   ordersCollection,
   paymentsCollection,
+  reviewsCollection,
   userCollection,
 } from "../../config/collections.js";
 import AppError from "../../errors/appError.js";
 import {
+  BUYER_ORDER_TRANSITIONS,
   DELIVERY_FEE,
   ORDER_PAYMENT_STATUSES,
   ORDER_STATUSES,
@@ -488,8 +491,290 @@ export const getMyOrders = async (req: Request): Promise<MyOrdersResult> => {
   return { orders, total, page, limit, totalPages };
 };
 
-export const getOrderById = async (_req: Request): Promise<never> => {
-  throw new AppError(501, "Fetching a single order is not implemented yet");
+export interface OrderDetailPayment {
+  transactionId: string;
+  method: string;
+  status: string;
+  amount: number;
+  paidAt: string;
+  createdAt: string;
+}
+
+export interface OrderDetailReview {
+  _id: string;
+  rating: number;
+  comment: string;
+  createdAt: string;
+}
+
+export interface OrderDetail {
+  orderId: string;
+  listingId: string;
+  listingTitle: string;
+  listingImage: string | null;
+  condition: string | null;
+  categoryName: string;
+  buyerId: string;
+  sellerId: string;
+  sellerName: string;
+  sellerBusinessName: string;
+  itemPrice: number;
+  deliveryFee: number;
+  totalAmount: number;
+  status: OrderStatus;
+  paymentStatus: OrderPaymentStatus;
+  buyerName: string;
+  buyerPhone: string;
+  shippingAddress: string;
+  deliveryNote: string;
+  payment: OrderDetailPayment | null;
+  review: OrderDetailReview | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface RawOrderDetail {
+  _id?: unknown;
+  listingId?: unknown;
+  listingTitle?: unknown;
+  listingImage?: unknown;
+  listingDocTitle?: unknown;
+  listingDocImage?: unknown;
+  condition?: unknown;
+  categoryName?: unknown;
+  sellerId?: unknown;
+  sellerDocName?: unknown;
+  sellerDocBusinessName?: unknown;
+  sellerName?: unknown;
+  itemPrice?: unknown;
+  deliveryFee?: unknown;
+  totalAmount?: unknown;
+  status?: unknown;
+  paymentStatus?: unknown;
+  buyerName?: unknown;
+  buyerPhone?: unknown;
+  shippingAddress?: unknown;
+  deliveryNote?: unknown;
+  paymentDoc?: {
+    transactionId?: unknown;
+    method?: unknown;
+    status?: unknown;
+    amount?: unknown;
+    paidAt?: unknown;
+    createdAt?: unknown;
+  } | null;
+  reviewDoc?: {
+    _id?: unknown;
+    rating?: unknown;
+    comment?: unknown;
+    createdAt?: unknown;
+  } | null;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+/**
+ * Returns a single order with listing, seller, latest payment and review
+ * details. Only the buyer, the seller on the order, or an admin may view it.
+ */
+export const getOrderById = async (req: Request): Promise<OrderDetail> => {
+  if (!req.user) {
+    throw new AppError(401, "Unauthorized. Please sign in.");
+  }
+
+  if (!ObjectId.isValid(req.user.id)) {
+    throw new AppError(401, "Unauthorized. Invalid session.");
+  }
+
+  const idResult = orderIdParamSchema.safeParse(String(req.params.id ?? ""));
+  if (!idResult.success) {
+    throw new AppError(
+      400,
+      idResult.error.issues[0]?.message ?? "Invalid order id.",
+    );
+  }
+
+  const orderId = new ObjectId(idResult.data);
+  const userId = new ObjectId(req.user.id);
+
+  const rows = await ordersCollection
+    .aggregate([
+      { $match: { _id: orderId } },
+      {
+        $lookup: {
+          from: listingsCollection.collectionName,
+          localField: "listingId",
+          foreignField: "_id",
+          as: "listingDoc",
+        },
+      },
+      { $unwind: { path: "$listingDoc", preserveNullAndEmptyArrays: true } },
+      {
+        $lookup: {
+          from: userCollection.collectionName,
+          localField: "sellerId",
+          foreignField: "_id",
+          as: "sellerDoc",
+        },
+      },
+      { $unwind: { path: "$sellerDoc", preserveNullAndEmptyArrays: true } },
+      {
+        $lookup: {
+          from: paymentsCollection.collectionName,
+          let: { orderId: "$_id" },
+          pipeline: [
+            { $match: { $expr: { $eq: ["$orderId", "$$orderId"] } } },
+            { $sort: { createdAt: -1, _id: -1 } },
+            { $limit: 1 },
+          ],
+          as: "paymentDocs",
+        },
+      },
+      { $unwind: { path: "$paymentDocs", preserveNullAndEmptyArrays: true } },
+      {
+        $lookup: {
+          from: reviewsCollection.collectionName,
+          localField: "_id",
+          foreignField: "orderId",
+          as: "reviewDocs",
+        },
+      },
+      { $unwind: { path: "$reviewDocs", preserveNullAndEmptyArrays: true } },
+      {
+        $project: {
+          _id: 1,
+          listingId: 1,
+          listingTitle: 1,
+          listingImage: 1,
+          listingDocTitle: "$listingDoc.title",
+          listingDocImage: { $arrayElemAt: ["$listingDoc.images", 0] },
+          condition: "$listingDoc.condition",
+          categoryId: "$listingDoc.categoryId",
+          sellerId: 1,
+          sellerDocName: "$sellerDoc.name",
+          sellerDocBusinessName: "$sellerDoc.businessName",
+          sellerName: 1,
+          itemPrice: 1,
+          deliveryFee: 1,
+          totalAmount: 1,
+          status: 1,
+          paymentStatus: 1,
+          buyerId: 1,
+          buyerName: 1,
+          buyerPhone: 1,
+          shippingAddress: 1,
+          deliveryNote: 1,
+          paymentDoc: "$paymentDocs",
+          reviewDoc: "$reviewDocs",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      },
+    ])
+    .toArray();
+
+  const raw = rows[0] as (RawOrderDetail & { buyerId?: unknown; categoryId?: unknown }) | undefined;
+
+  if (!raw) {
+    throw new AppError(404, "Order not found.");
+  }
+
+  const isAdmin = req.user.role === "admin";
+  const isBuyer = toIdString(raw.buyerId) === String(userId);
+  const isSeller = toIdString(raw.sellerId) === String(userId);
+
+  // Ownership check: never reveal another user's order to a non-owner.
+  if (!isAdmin && !isBuyer && !isSeller) {
+    throw new AppError(404, "Order not found.");
+  }
+
+  const rawStatus = toStringValue(raw.status);
+  const status: OrderStatus = (ORDER_STATUSES as readonly string[]).includes(
+    rawStatus,
+  )
+    ? (rawStatus as OrderStatus)
+    : "pending";
+
+  const rawPaymentStatus = toStringValue(raw.paymentStatus);
+  const paymentStatus: OrderPaymentStatus = (
+    ORDER_PAYMENT_STATUSES as readonly string[]
+  ).includes(rawPaymentStatus)
+    ? (rawPaymentStatus as OrderPaymentStatus)
+    : "unpaid";
+
+  const categoryId = toIdString((raw as { categoryId?: unknown }).categoryId);
+  const categoryDoc =
+    categoryId && ObjectId.isValid(categoryId)
+      ? await categoriesCollection.findOne(
+          { _id: new ObjectId(categoryId) },
+          { projection: { name: 1 } },
+        )
+      : null;
+
+  const rawPayment = raw.paymentDoc;
+  const hasPaymentRecord =
+    Boolean(rawPayment) &&
+    (Boolean(toStringValue(rawPayment?.transactionId).trim()) ||
+      Boolean(toStringValue(rawPayment?.status).trim()));
+
+  const payment: OrderDetailPayment | null = hasPaymentRecord
+    ? {
+        transactionId: toStringValue(rawPayment?.transactionId),
+        method: toStringValue(rawPayment?.method),
+        status: toStringValue(rawPayment?.status),
+        amount: toNumberValue(rawPayment?.amount),
+        paidAt: toIsoString(rawPayment?.paidAt),
+        createdAt: toIsoString(rawPayment?.createdAt),
+      }
+    : null;
+
+  const rawReview = raw.reviewDoc;
+  const review: OrderDetailReview | null = rawReview?._id
+    ? {
+        _id: toIdString(rawReview._id),
+        rating: Math.min(5, Math.max(1, Math.trunc(toNumberValue(rawReview.rating)))),
+        comment: toStringValue(rawReview.comment),
+        createdAt: toIsoString(rawReview.createdAt),
+      }
+    : null;
+
+  const listingTitle =
+    toStringValue(raw.listingDocTitle).trim() ||
+    toStringValue(raw.listingTitle).trim() ||
+    "Listing unavailable";
+
+  return {
+    orderId: toIdString(raw._id),
+    listingId: toIdString(raw.listingId),
+    listingTitle,
+    listingImage:
+      getImageUrl(raw.listingDocImage) ?? getImageUrl(raw.listingImage),
+    condition: toStringValue(raw.condition).trim() || null,
+    categoryName:
+      categoryDoc && typeof categoryDoc.name === "string"
+        ? categoryDoc.name
+        : "Uncategorized",
+    buyerId: toIdString((raw as { buyerId?: unknown }).buyerId),
+    sellerId: toIdString(raw.sellerId),
+    sellerName:
+      toStringValue(raw.sellerDocName).trim() ||
+      toStringValue(raw.sellerName).trim() ||
+      "Seller unavailable",
+    sellerBusinessName: toStringValue(raw.sellerDocBusinessName).trim(),
+    itemPrice: toNumberValue(raw.itemPrice),
+    deliveryFee: toNumberValue(raw.deliveryFee),
+    totalAmount: toNumberValue(raw.totalAmount),
+    status,
+    paymentStatus,
+    buyerName: toStringValue(raw.buyerName),
+    buyerPhone: toStringValue(raw.buyerPhone),
+    shippingAddress: toStringValue(raw.shippingAddress),
+    deliveryNote: toStringValue(raw.deliveryNote),
+    payment,
+    review,
+    createdAt: toIsoString(raw.createdAt),
+    updatedAt: toIsoString(raw.updatedAt),
+  };
 };
 
 export interface SellerSaleItem {
@@ -889,6 +1174,80 @@ export const updateOrderStatus = async (
   return {
     orderId: String(updated._id ?? orderId),
     status: nextStatus,
+    paymentStatus,
+    updatedAt: toIsoString(updated.updatedAt) || now.toISOString(),
+  };
+};
+
+/**
+ * Lets the buyer confirm delivery of their own shipped order. Ownership is
+ * part of both the lookup and the atomic update filter so a buyer can never
+ * mark someone else's order (or an order in another state) as delivered.
+ */
+export const markOrderDelivered = async (
+  req: Request,
+): Promise<UpdatedOrderStatus> => {
+  if (!req.user) {
+    throw new AppError(401, "Unauthorized. Please sign in.");
+  }
+
+  if (!ObjectId.isValid(req.user.id)) {
+    throw new AppError(401, "Unauthorized. Invalid session.");
+  }
+
+  const idResult = orderIdParamSchema.safeParse(String(req.params.id ?? ""));
+  if (!idResult.success) {
+    throw new AppError(
+      400,
+      idResult.error.issues[0]?.message ?? "Invalid order id.",
+    );
+  }
+
+  const buyerId = new ObjectId(req.user.id);
+  const orderId = new ObjectId(idResult.data);
+
+  const order = await ordersCollection.findOne({ _id: orderId, buyerId });
+  if (!order) {
+    throw new AppError(404, "Order not found.");
+  }
+
+  const currentStatus = String(order.status ?? "")
+    .toLowerCase() as OrderStatus;
+  const allowedNext = BUYER_ORDER_TRANSITIONS[currentStatus] ?? [];
+
+  if (!allowedNext.includes("delivered")) {
+    throw new AppError(
+      409,
+      currentStatus === "delivered"
+        ? "This order has already been marked as delivered."
+        : "Only shipped orders can be marked as delivered.",
+    );
+  }
+
+  const now = new Date();
+  const updated = await ordersCollection.findOneAndUpdate(
+    { _id: orderId, buyerId, status: currentStatus },
+    { $set: { status: "delivered", updatedAt: now } },
+    { returnDocument: "after" },
+  );
+
+  if (!updated) {
+    throw new AppError(
+      409,
+      "Order was updated by another request. Please refresh and try again.",
+    );
+  }
+
+  const rawPaymentStatus = String(updated.paymentStatus ?? "").toLowerCase();
+  const paymentStatus: OrderPaymentStatus = (
+    ORDER_PAYMENT_STATUSES as readonly string[]
+  ).includes(rawPaymentStatus)
+    ? (rawPaymentStatus as OrderPaymentStatus)
+    : "unpaid";
+
+  return {
+    orderId: String(updated._id ?? orderId),
+    status: "delivered",
     paymentStatus,
     updatedAt: toIsoString(updated.updatedAt) || now.toISOString(),
   };

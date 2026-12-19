@@ -33,6 +33,13 @@ export const SELLER_ORDER_TRANSITIONS: Partial<
 
 export type SellerOrderUpdateStatus = "confirmed" | "cancelled" | "shipped";
 
+/** Status changes a buyer is allowed to make once the item has shipped. */
+export const BUYER_ORDER_TRANSITIONS: Partial<
+  Record<OrderStatus, readonly OrderStatus[]>
+> = {
+  shipped: ["delivered"],
+};
+
 export interface OrderDoc {
   _id?: ObjectId;
   buyerId: ObjectId;

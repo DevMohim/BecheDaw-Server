@@ -5,6 +5,7 @@ import { z } from "zod";
 import {
   categoriesCollection,
   listingsCollection,
+  reviewsCollection,
   userCollection,
 } from "../../config/collections.js";
 import deleteFromCloudinary from "../../utils/delete-from-cloudinary.js";
@@ -223,6 +224,276 @@ export const getMyListings = async (req: Request, res: Response) => {
     return res.status(500).json({
       success: false,
       message: "Failed to retrieve listings",
+    });
+  }
+};
+
+const toSellerListing = (
+  listing: Record<string, unknown>,
+  categoryName: string,
+) => ({
+  _id: String(listing._id),
+  title: listing.title as string,
+  description: listing.description as string,
+  images: getListingImages(listing),
+  price: listing.price as number,
+  categoryId: String(listing.categoryId),
+  categoryName,
+  condition: listing.condition as string,
+  location: listing.location as string,
+  status: listing.status as string,
+  isFeatured: Boolean(listing.isFeatured),
+  views: typeof listing.views === "number" ? listing.views : 0,
+  createdAt: listing.createdAt as Date,
+  updatedAt: listing.updatedAt as Date,
+});
+
+/**
+ * Returns one of the signed-in seller's own listings for the edit form.
+ * Ownership is enforced in the query so sellers cannot read others' drafts.
+ */
+export const getMySingleListing = async (req: Request, res: Response) => {
+  if (!req.user) {
+    return res.status(401).json({
+      success: false,
+      message: "Unauthorized. Please sign in.",
+    });
+  }
+
+  const id = String(req.params.id ?? "");
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid listing id",
+    });
+  }
+
+  try {
+    const listing = await listingsCollection.findOne({
+      _id: new ObjectId(id),
+      sellerId: new ObjectId(req.user.id),
+    });
+
+    if (!listing) {
+      return res.status(404).json({
+        success: false,
+        message: "Listing not found",
+      });
+    }
+
+    let categoryName = "Uncategorized";
+    if (ObjectId.isValid(String(listing.categoryId))) {
+      const category = await categoriesCollection.findOne(
+        { _id: new ObjectId(String(listing.categoryId)) },
+        { projection: { name: 1 } },
+      );
+      if (category && typeof category.name === "string") {
+        categoryName = category.name;
+      }
+    }
+
+    return res.send({
+      success: true,
+      message: "Listing retrieved successfully",
+      data: toSellerListing(listing as Record<string, unknown>, categoryName),
+    });
+  } catch (err) {
+    console.log("get my single listing error", err);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve listing",
+    });
+  }
+};
+
+/**
+ * Lets an approved seller edit their own listing. Any edit sends the listing
+ * back to `pending` review (and clears the featured flag) so admins keep
+ * moderation control over what goes live. `existingImages` must be a subset
+ * of the listing's current images; new files are uploaded to Cloudinary.
+ */
+export const updateListingBySeller = async (req: Request, res: Response) => {
+  if (!req.user) {
+    return res.status(401).json({
+      success: false,
+      message: "Unauthorized. Please sign in.",
+    });
+  }
+
+  const id = String(req.params.id ?? "");
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid listing id",
+    });
+  }
+
+  const parsed = createListingSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return res.status(400).json({
+      success: false,
+      message: parsed.error.issues[0]?.message ?? "Invalid listing data",
+    });
+  }
+
+  const { title, description, categoryId, condition, price, location } =
+    parsed.data;
+
+  if (!ObjectId.isValid(categoryId)) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid category",
+    });
+  }
+
+  const files = (req.files as Express.Multer.File[] | undefined) ?? [];
+  const sellerId = new ObjectId(req.user.id);
+
+  let listing: Record<string, unknown> | null;
+  try {
+    listing = await listingsCollection.findOne({
+      _id: new ObjectId(id),
+      sellerId,
+    });
+  } catch (err) {
+    console.log("update listing by seller lookup error", err);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to update listing",
+    });
+  }
+
+  if (!listing) {
+    return res.status(404).json({
+      success: false,
+      message: "Listing not found",
+    });
+  }
+
+  if (listing.status === "sold") {
+    return res.status(400).json({
+      success: false,
+      message: "Sold listings can no longer be edited",
+    });
+  }
+
+  const currentImages = getListingImages(listing);
+  const allowedImageSet = new Set(currentImages);
+
+  let keptImages: string[] = currentImages;
+  if (typeof req.body?.existingImages === "string") {
+    try {
+      const raw = JSON.parse(req.body.existingImages);
+      if (!Array.isArray(raw) || raw.some((item) => typeof item !== "string")) {
+        throw new Error("not a string array");
+      }
+      keptImages = (raw as string[]).filter((url) => allowedImageSet.has(url));
+    } catch {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid images selection",
+      });
+    }
+  }
+
+  if (keptImages.length + files.length === 0) {
+    return res.status(400).json({
+      success: false,
+      message: "At least one image is required",
+    });
+  }
+
+  if (keptImages.length + files.length > MAX_IMAGES) {
+    return res.status(400).json({
+      success: false,
+      message: `You can upload at most ${MAX_IMAGES} images`,
+    });
+  }
+
+  const category = await categoriesCollection.findOne({
+    _id: new ObjectId(categoryId),
+    isActive: { $ne: false },
+  });
+
+  if (!category) {
+    return res.status(404).json({
+      success: false,
+      message: "Selected category was not found or is inactive",
+    });
+  }
+
+  const uploadedPublicIds: string[] = [];
+
+  try {
+    const uploadedUrls = await Promise.all(
+      files.map(async (file) => {
+        const result = (await uploadToCloudinary(
+          file,
+        )) as CloudinaryUploadResult;
+        uploadedPublicIds.push(result.public_id);
+        return result.secure_url;
+      }),
+    );
+
+    const nextImages = [...keptImages, ...uploadedUrls];
+    const now = new Date();
+
+    const updated = await listingsCollection.findOneAndUpdate(
+      { _id: new ObjectId(id), sellerId },
+      {
+        $set: {
+          title,
+          description,
+          categoryId: new ObjectId(categoryId),
+          condition,
+          price,
+          location,
+          images: nextImages,
+          status: "pending",
+          isFeatured: false,
+          updatedAt: now,
+        },
+      },
+      { returnDocument: "after" },
+    );
+
+    if (!updated) {
+      await Promise.allSettled(
+        uploadedPublicIds.map((publicId) => deleteFromCloudinary(publicId)),
+      );
+      return res.status(404).json({
+        success: false,
+        message: "Listing not found",
+      });
+    }
+
+    // Best-effort cleanup of images the seller removed.
+    const keptSet = new Set(keptImages);
+    const removedImages = currentImages.filter((url) => !keptSet.has(url));
+    await Promise.allSettled(
+      removedImages
+        .map((url) => getPublicIdFromUrl(url))
+        .filter((publicId): publicId is string => Boolean(publicId))
+        .map((publicId) => deleteFromCloudinary(publicId)),
+    );
+
+    return res.send({
+      success: true,
+      message:
+        "Listing updated successfully. It will be visible again after admin approval.",
+      data: toSellerListing(
+        updated as Record<string, unknown>,
+        typeof category.name === "string" ? category.name : "Uncategorized",
+      ),
+    });
+  } catch (err) {
+    await Promise.allSettled(
+      uploadedPublicIds.map((publicId) => deleteFromCloudinary(publicId)),
+    );
+    console.log("update listing by seller error", err);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to update listing",
     });
   }
 };
@@ -754,9 +1025,105 @@ export const getSingleListings = async (req: Request, res: Response) => {
     });
   }
 
+  const listing = result as Record<string, unknown>;
+
+  const categoryIdStr = String(result.categoryId ?? "");
+  const sellerIdStr = String(result.sellerId ?? "");
+  const listingId = new ObjectId(id);
+
+  const sellerObjectId = ObjectId.isValid(sellerIdStr)
+    ? new ObjectId(sellerIdStr)
+    : null;
+
+  const [category, sellerDoc, ratingRows] = await Promise.all([
+    ObjectId.isValid(categoryIdStr)
+      ? categoriesCollection.findOne(
+          { _id: new ObjectId(categoryIdStr) },
+          { projection: { name: 1 } },
+        )
+      : Promise.resolve(null),
+    sellerObjectId
+      ? userCollection.findOne(
+          { _id: sellerObjectId },
+          {
+            projection: {
+              name: 1,
+              image: 1,
+              createdAt: 1,
+              businessName: 1,
+              sellerStatus: 1,
+            },
+          },
+        )
+      : Promise.resolve(null),
+    reviewsCollection
+      .aggregate([
+        { $match: { listingId } },
+        {
+          $group: {
+            _id: null,
+            averageRating: { $avg: "$rating" },
+            reviewCount: { $sum: 1 },
+          },
+        },
+      ])
+      .toArray(),
+  ]);
+
+  const ratingStats = ratingRows[0] as
+    | { averageRating?: unknown; reviewCount?: unknown }
+    | undefined;
+  const listingRating = Number(ratingStats?.averageRating ?? 0);
+  const listingReviewCount = Number(ratingStats?.reviewCount ?? 0);
+
+  const seller = sellerDoc
+    ? {
+        id: String(sellerDoc._id),
+        name:
+          typeof sellerDoc.name === "string" && sellerDoc.name.trim()
+            ? sellerDoc.name
+            : "BecheDaw Seller",
+        avatar:
+          typeof sellerDoc.image === "string" && sellerDoc.image.trim()
+            ? sellerDoc.image
+            : null,
+        isVerified:
+          String(sellerDoc.sellerStatus ?? "").toLowerCase() === "approved",
+        rating: Number.isFinite(listingRating)
+          ? Math.round(listingRating * 10) / 10
+          : 0,
+        reviewCount: Number.isFinite(listingReviewCount)
+          ? listingReviewCount
+          : 0,
+        memberSince:
+          sellerDoc.createdAt instanceof Date
+            ? sellerDoc.createdAt.toISOString()
+            : typeof sellerDoc.createdAt === "string"
+              ? sellerDoc.createdAt
+              : "",
+      }
+    : null;
+
   return res.send({
     success: true,
     message: "Listing retrieved successfully",
-    data: result,
+    data: {
+      ...listing,
+      _id: String(result._id),
+      categoryId: categoryIdStr,
+      sellerId: sellerIdStr,
+      images: getListingImages(listing),
+      categoryName:
+        category && typeof category.name === "string"
+          ? category.name
+          : "Uncategorized",
+      rating: Number.isFinite(listingRating)
+        ? Math.round(listingRating * 10) / 10
+        : 0,
+      reviewCount: Number.isFinite(listingReviewCount)
+        ? listingReviewCount
+        : 0,
+      seller,
+    },
   });
 };

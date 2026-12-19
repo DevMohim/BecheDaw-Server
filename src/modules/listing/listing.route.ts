@@ -9,9 +9,11 @@ import {
   deleteListing,
   getAdminListings,
   getMyListings,
+  getMySingleListing,
   getPublicListings,
   getSingleListings,
   updateListingByAdmin,
+  updateListingBySeller,
 } from "./listing.service.js";
 
 const listingRouter = Router();
@@ -33,6 +35,14 @@ listingRouter.get(
   verifyToken,
   requiredRole("seller"),
   getMyListings,
+);
+
+// Seller's own single listing (edit form). Must stay above `/:id`.
+listingRouter.get(
+  "/mine/:id",
+  verifyToken,
+  requiredRole("seller"),
+  getMySingleListing,
 );
 
 //get single listing
@@ -60,6 +70,15 @@ listingRouter.post(
   requiredRole("seller"),
   upload.array("images", 5),
   createListing,
+);
+
+// Seller edits their own listing (re-enters pending review).
+listingRouter.put(
+  "/:id",
+  verifyToken,
+  requiredRole("seller"),
+  upload.array("images", 5),
+  updateListingBySeller,
 );
 
 export default listingRouter;

@@ -7,6 +7,7 @@ import {
   getSellerSales as getSellerSalesService,
   getOrderById as getOrderByIdService,
   updateOrderStatus as updateOrderStatusService,
+  markOrderDelivered as markOrderDeliveredService,
 } from "./order.service.js";
 
 export const createOrder = async (req: Request, res: Response) => {
@@ -65,6 +66,16 @@ export const updateOrderStatus = async (req: Request, res: Response) => {
   return res.status(200).json({
     success: true,
     message: "Order status updated successfully",
+    data: order,
+  });
+};
+
+export const markOrderDelivered = async (req: Request, res: Response) => {
+  const order = await markOrderDeliveredService(req);
+
+  return res.status(200).json({
+    success: true,
+    message: "Order marked as delivered. You can now leave a review.",
     data: order,
   });
 };

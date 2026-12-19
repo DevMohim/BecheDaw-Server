@@ -90,6 +90,14 @@ const createIndexes = async () => {
     submittedAt: -1,
   });
 
+  const reviewsCollection = db.collection("reviews");
+
+  // Strictly one review per delivered order.
+  await reviewsCollection.createIndex({ orderId: 1 }, { unique: true });
+  await reviewsCollection.createIndex({ sellerId: 1, createdAt: -1 });
+  await reviewsCollection.createIndex({ listingId: 1, createdAt: -1 });
+  await reviewsCollection.createIndex({ reviewerId: 1, createdAt: -1 });
+
   console.log("Database Indexes Created");
 };
 
