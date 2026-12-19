@@ -50,3 +50,26 @@ export interface SellerOverviewData {
   recentOrders: SellerOverviewRecentOrder[];
   topListings: SellerOverviewTopListing[];
 }
+
+export interface UserOverviewKpis {
+  totalOrders: number;
+  amountSpent: number;
+  wishlistItems: number;
+  reviewsWritten: number;
+}
+
+export interface UserOverviewRecentOrder {
+  orderId: string;
+  listingId: string;
+  listingTitle: string;
+  listingImage: string | null;
+  totalAmount: number;
+  status: OrderStatus;
+  paymentStatus: OrderPaymentStatus;
+  createdAt: string;
+}
+
+export interface UserOverviewData {
+  kpis: UserOverviewKpis;
+  recentOrders: UserOverviewRecentOrder[];
+}

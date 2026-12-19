@@ -4,7 +4,7 @@ import {
   requireApprovedSeller,
   verifyAuth,
 } from "../../middlewares/auth.middlewares.js";
-import { getSellerOverview } from "./dashboard.controller.js";
+import { getSellerOverview, getUserOverview } from "./dashboard.controller.js";
 
 const dashboardRouter = Router();
 
@@ -14,5 +14,7 @@ dashboardRouter.get(
   requireApprovedSeller,
   getSellerOverview,
 );
+
+dashboardRouter.get("/user/overview", verifyAuth, getUserOverview);
 
 export default dashboardRouter;

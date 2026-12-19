@@ -61,6 +61,16 @@ const createIndexes = async () => {
     createdAt: -1,
   });
 
+  const wishListsCollection = db.collection("wishLists");
+
+  // One row per (user, listing) keeps toggles idempotent.
+  await wishListsCollection.createIndex(
+    { userId: 1, listingId: 1 },
+    { unique: true },
+  );
+
+  await wishListsCollection.createIndex({ userId: 1, createdAt: -1 });
+
   console.log("Database Indexes Created");
 };
 

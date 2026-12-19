@@ -4,7 +4,9 @@ import { ObjectId, type Document } from "mongodb";
 import {
   listingsCollection,
   ordersCollection,
+  reviewsCollection,
   userCollection,
+  wishListsCollection,
 } from "../../config/collections.js";
 import AppError from "../../errors/appError.js";
 import {
@@ -19,6 +21,8 @@ import type {
   SellerOverviewRecentOrder,
   SellerOverviewTopListing,
   SellerSalesChartPoint,
+  UserOverviewData,
+  UserOverviewRecentOrder,
 } from "./dashboard.interface.js";
 
 const DAY_MS = 86_400_000;
@@ -480,5 +484,139 @@ export const getSellerOverview = async (
     salesChart: { daily, monthly },
     recentOrders: (orderFacet.recent ?? []).map(toRecentOrder),
     topListings: (listingFacet.top ?? []).map(toTopListing),
+  };
+};
+
+function toUserRecentOrder(raw: RawRecentOrder): UserOverviewRecentOrder {
+  const listingTitle =
+    toStringValue(raw.listingDocTitle).trim() ||
+    toStringValue(raw.listingTitle).trim() ||
+    "Listing unavailable";
+
+  const listingImage =
+    getImageUrl(raw.listingDocImage) ?? getImageUrl(raw.listingImage);
+
+  const rawStatus = toStringValue(raw.status);
+  const status: OrderStatus = (ORDER_STATUSES as readonly string[]).includes(
+    rawStatus,
+  )
+    ? (rawStatus as OrderStatus)
+    : "pending";
+
+  const rawPaymentStatus = toStringValue(raw.paymentStatus);
+  const paymentStatus: OrderPaymentStatus = (
+    ORDER_PAYMENT_STATUSES as readonly string[]
+  ).includes(rawPaymentStatus)
+    ? (rawPaymentStatus as OrderPaymentStatus)
+    : "unpaid";
+
+  return {
+    orderId: toIdString(raw._id),
+    listingId: toIdString(raw.listingId),
+    listingTitle,
+    listingImage,
+    totalAmount: toNumberValue(raw.totalAmount),
+    status,
+    paymentStatus,
+    createdAt: toIsoString(raw.createdAt),
+  };
+}
+
+/**
+ * Aggregates the signed-in buyer's overview: order totals, amount spent
+ * (paid, non-cancelled/refunded orders), wishlist size, reviews written,
+ * and the five most recent orders. Everything is scoped to `req.user.id`.
+ */
+export const getUserOverview = async (
+  req: Request,
+): Promise<UserOverviewData> => {
+  if (!req.user) {
+    throw new AppError(401, "Unauthorized. Please sign in.");
+  }
+
+  if (!ObjectId.isValid(req.user.id)) {
+    throw new AppError(401, "Unauthorized. Invalid session.");
+  }
+
+  const buyerId = new ObjectId(req.user.id);
+
+  const [orderFacetRow, wishlistItems, reviewsWritten] = await Promise.all([
+    ordersCollection
+      .aggregate([
+        { $match: { buyerId } },
+        {
+          $facet: {
+            summary: [
+              {
+                $group: {
+                  _id: null,
+                  totalOrders: { $sum: 1 },
+                  amountSpent: {
+                    $sum: {
+                      $cond: [
+                        REVENUE_CONDITION,
+                        { $ifNull: ["$totalAmount", 0] },
+                        0,
+                      ],
+                    },
+                  },
+                },
+              },
+            ],
+            recent: [
+              { $sort: { createdAt: -1 } },
+              { $limit: 5 },
+              {
+                $lookup: {
+                  from: listingsCollection.collectionName,
+                  localField: "listingId",
+                  foreignField: "_id",
+                  as: "listing",
+                },
+              },
+              {
+                $project: {
+                  _id: 1,
+                  listingId: 1,
+                  listingTitle: 1,
+                  listingImage: 1,
+                  listingDocTitle: { $arrayElemAt: ["$listing.title", 0] },
+                  listingDocImage: { $arrayElemAt: ["$listing.images", 0] },
+                  totalAmount: 1,
+                  status: 1,
+                  paymentStatus: 1,
+                  createdAt: 1,
+                },
+              },
+            ],
+          },
+        },
+      ])
+      .toArray(),
+    wishListsCollection.countDocuments({ userId: buyerId }),
+    reviewsCollection.countDocuments({ reviewerId: buyerId }),
+  ]);
+
+  const orderFacet = (orderFacetRow[0] ?? {}) as {
+    summary?: {
+      totalOrders?: unknown;
+      amountSpent?: unknown;
+    }[];
+    recent?: RawRecentOrder[];
+  };
+
+  const rawSummary = orderFacet.summary?.[0];
+
+  return {
+    kpis: {
+      totalOrders: Math.max(
+        0,
+        Math.trunc(toNumberValue(rawSummary?.totalOrders)),
+      ),
+      amountSpent: Math.max(0, toNumberValue(rawSummary?.amountSpent)),
+      wishlistItems: Math.max(0, Math.trunc(toNumberValue(wishlistItems))),
+      reviewsWritten: Math.max(0, Math.trunc(toNumberValue(reviewsWritten))),
+    },
+    recentOrders: (orderFacet.recent ?? []).map(toUserRecentOrder),
   };
 };

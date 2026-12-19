@@ -6,3 +6,4 @@ export const listingsCollection = db.collection("listings");
 export const ordersCollection = db.collection("orders");
 export const paymentsCollection = db.collection("payments");
 export const wishListsCollection = db.collection('wishLists')
+export const reviewsCollection = db.collection("reviews");
