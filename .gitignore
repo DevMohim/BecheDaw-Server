@@ -1,2 +1,8 @@
 node_modules
 .env
+
+# Compiled output — built at deploy time with `npm run build`
+/dist
+
+# One-off local test scripts
+/tmp-*.mjs

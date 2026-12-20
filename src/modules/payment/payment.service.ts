@@ -10,6 +10,7 @@ import {
   userCollection,
 } from "../../config/collections.js";
 import AppError from "../../errors/appError.js";
+import { getPrimaryClientUrl } from "../../config/client.js";
 import type { OrderDoc } from "../order/order.interface.js";
 import {
   PAYMENT_METHODS,
@@ -19,9 +20,11 @@ import {
 } from "./payment.interface.js";
 
 /**
- * Stripe currency for checkout. BDT is used for now.
- * To switch to USD later: change this constant and convert the BDT amount to
- * USD in `toStripeAmount` (Stripe does not support BDT on most accounts).
+ * Stripe presentment currency for checkout: BDT (Bangladeshi Taka), a
+ * two-decimal currency. Verified in Stripe test mode: Checkout Sessions with
+ * `currency: "bdt"` are accepted and the resulting session reports
+ * `currency: "bdt"`. To switch to another currency later, also convert the
+ * BDT amount in `toStripeAmount` — Stripe rejects unsupported currencies.
  */
 const STRIPE_CURRENCY = "bdt";
 
@@ -29,15 +32,16 @@ const STRIPE_CURRENCY = "bdt";
 const toStripeAmount = (amount: number): number => Math.round(amount * 100);
 
 const getClientUrl = (): string => {
-  const url = process.env.CLIENT_URL ?? process.env.NEXT_PUBLIC_CLIENT_URL;
-
-  if (url) return url.replace(/\/+$/, "");
-
-  if (process.env.NODE_ENV === "production") {
-    throw new AppError(500, "Payment is not configured. Missing CLIENT_URL.");
+  try {
+    return getPrimaryClientUrl();
+  } catch (error) {
+    throw new AppError(
+      500,
+      error instanceof Error
+        ? error.message
+        : "Payment is not configured. Missing CLIENT_URL.",
+    );
   }
-
-  return "http://localhost:3000";
 };
 
 export interface InitPaymentResult {

@@ -16,6 +16,8 @@ paymentRouter.post(
   requiredRole("user", "seller", "admin"),
   initPaymentController,
 );
+
+
 paymentRouter.get(
   "/admin",
   verifyToken,
