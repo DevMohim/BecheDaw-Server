@@ -32,7 +32,7 @@ export const parseOriginList = (value: string | undefined): string[] => {
 export const getClientOrigins = (): string[] => {
   const origins = new Set<string>([
     ...parseOriginList(process.env.CLIENT_URL),
-    ...parseOriginList(process.env.NEXT_PUBLIC_CLIENT_URL),
+    ...parseOriginList(process.env.CLIENT_URL),
   ]);
 
   if (origins.size === 0 && process.env.NODE_ENV !== "production") {
