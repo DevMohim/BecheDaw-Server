@@ -9,6 +9,7 @@ import dashboardRouter from "../modules/dashboard/dashboard.route.js";
 import wishlistRouter from "../modules/wishLists/wishList.route.js";
 import sellerApplicationRouter from "../modules/sellerApplication/sellerApplication.route.js";
 import reviewRouter from "../modules/reviews/review.route.js";
+import { chatRouter } from "../modules/chat/chat.route.js";
 
 const apiRouter = Router();
 
@@ -22,5 +23,6 @@ apiRouter.use("/dashboard", dashboardRouter);
 apiRouter.use("/wishlist", wishlistRouter);
 apiRouter.use("/seller-applications", sellerApplicationRouter);
 apiRouter.use("/reviews", reviewRouter);
+apiRouter.use('/chat' , chatRouter)
 
 export default apiRouter;

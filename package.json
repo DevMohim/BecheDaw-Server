@@ -16,6 +16,7 @@
   "type": "module",
   "dependencies": {
     "@better-auth/mongo-adapter": "^1.7.30",
+    "@google/genai": "^3.12.0",
     "better-auth": "^1.7.30",
     "cloudinary": "^2.12.0",
     "cors": "^2.8.6",
