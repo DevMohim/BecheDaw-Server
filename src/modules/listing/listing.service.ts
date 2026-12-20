@@ -820,8 +820,35 @@ export const getPublicListings = async (req: Request, res: Response) => {
       conditions.push({ isFeatured: true });
     }
     if (q) {
-      const regex = new RegExp(escapeRegex(q), "i");
-      conditions.push({ $or: [{ title: regex }, { description: regex }] });
+      // Match by listing title/description OR by category name/slug, so a
+      // search like "furniture" or "mobile phones" finds items whose titles do
+      // not repeat the category word. Query is capped to keep regex cheap.
+      const searchTerm = q.slice(0, 100);
+      const regex = new RegExp(escapeRegex(searchTerm), "i");
+      const slugRegex = new RegExp(
+        escapeRegex(searchTerm).replace(/\s+/g, "[-\\s]+"),
+        "i",
+      );
+
+      const matchedCategories = await categoriesCollection
+        .find({
+          isActive: true,
+          $or: [{ name: regex }, { slug: slugRegex }],
+        })
+        .project<{ _id: ObjectId }>({ _id: 1 })
+        .toArray();
+
+      const searchOr: Record<string, unknown>[] = [
+        { title: regex },
+        { description: regex },
+      ];
+      if (matchedCategories.length > 0) {
+        searchOr.push({
+          categoryId: { $in: matchedCategories.map((category) => category._id) },
+        });
+      }
+
+      conditions.push({ $or: searchOr });
     }
 
     if (categoryId) {
