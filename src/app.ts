@@ -11,6 +11,11 @@ dotenv.config();
 
 const app = express();
 
+// Behind Render/Vercel/other reverse proxies, trust one hop so `req.ip`
+// reflects the real client (used by the chat rate limiter) instead of the
+// proxy's shared address.
+app.set("trust proxy", 1);
+
 /**
  * Stripe webhook endpoint. This is intentionally mounted OUTSIDE `/api/v1`
  * and BEFORE `express.json()` because Stripe signature verification needs the
@@ -56,14 +61,21 @@ app.use(
 );
 app.use(express.json());
 
+app.get("/", (req, res) => {
+  res.send({ success: true, message: "Welcome to BecheDaw API" });
+});
+
 app.use("/api/v1", apiRouter);
 // Canonical dashboard path requested by the seller overview page.
 app.use("/api/dashboard", dashboardRouter);
 
-app.use(globalErrorHandler);
-
-app.get("/", (req, res) => {
-  res.send({ success: true, message: "Welcome to BecheDaw API" });
+app.use((req, res) => {
+  res.status(404).json({
+    success: false,
+    message: `Route not found: ${req.method} ${req.originalUrl}`,
+  });
 });
+
+app.use(globalErrorHandler);
 
 export default app;

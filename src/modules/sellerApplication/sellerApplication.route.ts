@@ -23,7 +23,7 @@ sellerApplicationRouter.get(
 sellerApplicationRouter.post(
   "/",
   verifyToken,
-  requiredRole("user", "seller", "admin"),
+  requiredRole("user"),
   submitSellerApplicationController,
 );
 

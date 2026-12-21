@@ -11,6 +11,7 @@ import {
   userCollection,
 } from "../../config/collections.js";
 import AppError from "../../errors/appError.js";
+import { refundOrderPayment } from "../payment/payment.service.js";
 import {
   BUYER_ORDER_TRANSITIONS,
   DELIVERY_FEE,
@@ -23,6 +24,13 @@ import {
 } from "./order.interface.js";
 
 const PUBLIC_LISTING_STATUSES = ["approved", "active"] as const;
+
+/**
+ * How long a buyer's checkout may hold a listing before another buyer is
+ * allowed to take over the reservation (abandoned checkouts must not lock an
+ * item forever).
+ */
+const RESERVATION_TTL_MS = 30 * 60 * 1000;
 
 const createOrderSchema = z.object({
   listingId: z
@@ -61,6 +69,8 @@ interface ListingForOrder {
   price?: number | string;
   sellerId?: ObjectId | string;
   status?: string;
+  reservedOrderId?: ObjectId | string | null;
+  reservedAt?: Date | string | null;
 }
 
 export interface CreatedOrder {
@@ -163,9 +173,76 @@ export const createOrder = async (req: Request): Promise<CreatedOrder> => {
     paymentStatus: "unpaid",
   })) as OrderDoc | null;
 
+  const existingOrderId = existingOrder?._id ? String(existingOrder._id) : "";
+
+  // Only one buyer may hold a listing at a time. A reservation held by another
+  // order is honoured until it goes stale (reserving order gone/cancelled/paid
+  // or the reservation window elapsed). Without this, two buyers could both
+  // create orders and both pay for the same listing.
+  const reservedById = listing.reservedOrderId
+    ? String(listing.reservedOrderId)
+    : "";
+
+  if (reservedById && reservedById !== existingOrderId) {
+    const reservedOrder = ObjectId.isValid(reservedById)
+      ? ((await ordersCollection.findOne({
+          _id: new ObjectId(reservedById),
+        })) as OrderDoc | null)
+      : null;
+
+    const rawReservedAt = listing.reservedAt;
+    const reservedAt =
+      rawReservedAt instanceof Date
+        ? rawReservedAt
+        : typeof rawReservedAt === "string"
+          ? new Date(rawReservedAt)
+          : null;
+    const reservationExpired =
+      !reservedAt ||
+      Number.isNaN(reservedAt.getTime()) ||
+      now.getTime() - reservedAt.getTime() > RESERVATION_TTL_MS;
+    const reservationStale =
+      !reservedOrder ||
+      reservedOrder.status !== "pending" ||
+      reservedOrder.paymentStatus !== "unpaid" ||
+      reservationExpired;
+
+    if (!reservationStale) {
+      throw new AppError(
+        409,
+        "This item is reserved by another buyer who is checking out. Please try again shortly.",
+      );
+    }
+
+    // Release only the stale holder (conditional so a fresh reservation made
+    // by another request is never cleared).
+    await listingsCollection.updateOne(
+      { _id: listingObjectId, reservedOrderId: listing.reservedOrderId },
+      { $unset: { reservedOrderId: "", reservedAt: "" } },
+    );
+  }
+
   if (existingOrder?._id) {
+    const claimed = await listingsCollection.findOneAndUpdate(
+      {
+        _id: listingObjectId,
+        status: { $in: [...PUBLIC_LISTING_STATUSES] },
+        $or: [
+          { reservedOrderId: existingOrder._id },
+          { reservedOrderId: { $exists: false } },
+          { reservedOrderId: null },
+        ],
+      },
+      { $set: { reservedOrderId: existingOrder._id, reservedAt: now } },
+      { returnDocument: "after" },
+    );
+
+    if (!claimed) {
+      throw new AppError(409, "This listing is no longer available.");
+    }
+
     await ordersCollection.updateOne(
-      { _id: existingOrder._id },
+      { _id: existingOrder._id, status: "pending", paymentStatus: "unpaid" },
       {
         $set: {
           listingTitle: title,
@@ -192,7 +269,31 @@ export const createOrder = async (req: Request): Promise<CreatedOrder> => {
     };
   }
 
+  const orderObjectId = new ObjectId();
+
+  // Atomically reserve the listing before creating the order.
+  const claimed = await listingsCollection.findOneAndUpdate(
+    {
+      _id: listingObjectId,
+      status: { $in: [...PUBLIC_LISTING_STATUSES] },
+      $or: [
+        { reservedOrderId: { $exists: false } },
+        { reservedOrderId: null },
+      ],
+    },
+    { $set: { reservedOrderId: orderObjectId, reservedAt: now } },
+    { returnDocument: "after" },
+  );
+
+  if (!claimed) {
+    throw new AppError(
+      409,
+      "This item is reserved by another buyer who is checking out. Please try again shortly.",
+    );
+  }
+
   const orderDoc: OrderDoc = {
+    _id: orderObjectId,
     buyerId,
     sellerId,
     listingId: listingObjectId,
@@ -211,10 +312,19 @@ export const createOrder = async (req: Request): Promise<CreatedOrder> => {
     updatedAt: now,
   };
 
-  const result = await ordersCollection.insertOne({ ...orderDoc });
+  try {
+    await ordersCollection.insertOne({ ...orderDoc });
+  } catch (error) {
+    // Never leave the listing locked if the order insert failed.
+    await listingsCollection.updateOne(
+      { _id: listingObjectId, reservedOrderId: orderObjectId },
+      { $unset: { reservedOrderId: "", reservedAt: "" } },
+    );
+    throw error;
+  }
 
   return {
-    orderId: String(result.insertedId),
+    orderId: String(orderObjectId),
     listingId,
     title,
     itemPrice,
@@ -975,7 +1085,7 @@ export const getSellerSales = async (
                         },
                       ],
                     },
-                    { $ifNull: ["$totalAmount", 0] },
+                    { $ifNull: ["$itemPrice", 0] },
                     0,
                   ],
                 },
@@ -1141,12 +1251,111 @@ export const updateOrderStatus = async (
     );
   }
 
+  const buyerObjectId =
+    order.buyerId instanceof ObjectId
+      ? order.buyerId
+      : new ObjectId(String(order.buyerId ?? ""));
+
+  const rawCurrentPaymentStatus = String(order.paymentStatus ?? "").toLowerCase();
+  const currentPaymentStatus: OrderPaymentStatus = (
+    ORDER_PAYMENT_STATUSES as readonly string[]
+  ).includes(rawCurrentPaymentStatus)
+    ? (rawCurrentPaymentStatus as OrderPaymentStatus)
+    : "unpaid";
+
+  // Unpaid orders can be cancelled, but never confirmed or shipped: the buyer
+  // still has to pay, and `/payments/init` only accepts `pending` orders.
+  if (
+    (nextStatus === "confirmed" || nextStatus === "shipped") &&
+    currentPaymentStatus !== "paid"
+  ) {
+    throw new AppError(
+      409,
+      "This order has not been paid yet. Only paid orders can be confirmed or shipped.",
+    );
+  }
+
   const now = new Date();
+
+  // Cancelling a paid order must refund the buyer and put the listing back on
+  // sale; otherwise the buyer loses their money and the item stays `sold`.
+  if (nextStatus === "cancelled") {
+    const wasPaid = currentPaymentStatus === "paid";
+
+    if (wasPaid) {
+      const refund = await refundOrderPayment(orderId, buyerObjectId);
+      if (!refund.refunded) {
+        throw new AppError(
+          409,
+          "This paid order has no refundable payment on record. Please contact support.",
+        );
+      }
+    }
+
+    const updated = await ordersCollection.findOneAndUpdate(
+      {
+        _id: orderId,
+        sellerId,
+        status: currentStatus,
+      },
+      {
+        $set: {
+          status: "cancelled",
+          ...(wasPaid ? { paymentStatus: "refunded" as const } : {}),
+          updatedAt: now,
+        },
+      },
+      { returnDocument: "after" },
+    );
+
+    if (!updated) {
+      throw new AppError(
+        409,
+        "Order was updated by another request. Please refresh and try again.",
+      );
+    }
+
+    if (order.listingId) {
+      if (wasPaid) {
+        await listingsCollection.updateOne(
+          { _id: order.listingId, soldOrderId: orderId },
+          {
+            $set: { status: "approved", updatedAt: now },
+            $unset: { soldOrderId: "", soldAt: "" },
+          },
+        );
+      } else {
+        await listingsCollection.updateOne(
+          { _id: order.listingId, reservedOrderId: orderId },
+          {
+            $unset: { reservedOrderId: "", reservedAt: "" },
+            $set: { updatedAt: now },
+          },
+        );
+      }
+    }
+
+    const rawPaymentStatus = String(updated.paymentStatus ?? "").toLowerCase();
+    const paymentStatus: OrderPaymentStatus = (
+      ORDER_PAYMENT_STATUSES as readonly string[]
+    ).includes(rawPaymentStatus)
+      ? (rawPaymentStatus as OrderPaymentStatus)
+      : "unpaid";
+
+    return {
+      orderId: String(updated._id ?? orderId),
+      status: "cancelled",
+      paymentStatus,
+      updatedAt: toIsoString(updated.updatedAt) || now.toISOString(),
+    };
+  }
+
   const updated = await ordersCollection.findOneAndUpdate(
     {
       _id: orderId,
       sellerId,
       status: currentStatus,
+      paymentStatus: "paid",
     },
     {
       $set: {
@@ -1224,9 +1433,21 @@ export const markOrderDelivered = async (
     );
   }
 
+  if (String(order.paymentStatus ?? "").toLowerCase() !== "paid") {
+    throw new AppError(
+      409,
+      "This order has not been paid yet and cannot be marked as delivered.",
+    );
+  }
+
   const now = new Date();
   const updated = await ordersCollection.findOneAndUpdate(
-    { _id: orderId, buyerId, status: currentStatus },
+    {
+      _id: orderId,
+      buyerId,
+      status: currentStatus,
+      paymentStatus: "paid",
+    },
     { $set: { status: "delivered", updatedAt: now } },
     { returnDocument: "after" },
   );
@@ -1626,7 +1847,7 @@ export const getAdminOrders = async (req: Request): Promise<AdminOrdersResult> =
                         },
                       ],
                     },
-                    { $ifNull: ["$totalAmount", 0] },
+                    { $ifNull: ["$itemPrice", 0] },
                     0,
                   ],
                 },

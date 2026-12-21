@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import {
   getAdminTransactions,
+  handleFailedPayment,
   handleSuccessfulPayment,
   initPayment,
 } from "./payment.service.js";
@@ -89,10 +90,21 @@ export const stripeWebhookController = async (req: Request, res: Response) => {
 
   try {
     switch (event.type) {
-      case "checkout.session.completed": {
+      case "checkout.session.completed":
+      case "checkout.session.async_payment_succeeded": {
         const session = event.data.object as Stripe.Checkout.Session;
 
-        await handleSuccessfulPayment(session);
+        const result = await handleSuccessfulPayment(session);
+        console.log(`Stripe ${event.type}: ${result.message}`);
+
+        break;
+      }
+
+      case "checkout.session.async_payment_failed":
+      case "checkout.session.expired": {
+        const session = event.data.object as Stripe.Checkout.Session;
+
+        await handleFailedPayment(session);
 
         break;
       }

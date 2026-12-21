@@ -1,8 +1,22 @@
 import type { Request, Response } from "express";
 import { ObjectId } from "mongodb";
-import { userCollection} from "../../config/collections.js";
+import {
+  sellerApplicationsCollection,
+  userCollection,
+} from "../../config/collections.js";
 
 const SELLER_STATUSES = ["pending", "approved", "rejected"] as const;
+
+/** Never return credential/token fields from admin user listings. */
+const SAFE_USER_PROJECTION = {
+  password: 0,
+  passwordHash: 0,
+  resetPasswordToken: 0,
+  resetToken: 0,
+  emailVerificationToken: 0,
+  verificationToken: 0,
+} as const;
+
 type SellerStatusValue = (typeof SELLER_STATUSES)[number];
 
 interface ToggleWishlistBody {
@@ -28,7 +42,9 @@ const escapeRegex = (value: string): string =>
 
 export const getAllUser = async (req: Request, res: Response) => {
   try {
-    const result = await userCollection.find().toArray();
+    const result = await userCollection
+      .find({}, { projection: SAFE_USER_PROJECTION })
+      .toArray();
     res.send({
       success: true,
       message: "All user retrive succesfull",
@@ -70,7 +86,9 @@ export const getUsers = async (req: Request, res: Response) => {
     const query =
       conditions.length === 1 ? conditions[0] : { $and: conditions };
 
-    const result = await userCollection.find(query).toArray();
+    const result = await userCollection
+      .find(query, { projection: SAFE_USER_PROJECTION })
+      .toArray();
 
     const [total, banned] = await Promise.all([
       userCollection.countDocuments({ role: "user" }),
@@ -149,7 +167,7 @@ export const updateUser = async (req: Request, res: Response) => {
     const updatedUser = await userCollection.findOneAndUpdate(
       { _id: new ObjectId(id), role: "user" },
       { $set: { ...updates, updatedAt: new Date() } },
-      { returnDocument: "after" },
+      { returnDocument: "after", projection: SAFE_USER_PROJECTION },
     );
 
     if (!updatedUser) {
@@ -194,8 +212,13 @@ export const updateSeller = async (req: Request, res: Response) => {
       isBanned?: unknown;
     };
 
-    const updates: { sellerStatus?: SellerStatusValue; isBanned?: boolean } =
-      {};
+    const updates: {
+      sellerStatus?: SellerStatusValue;
+      isBanned?: boolean;
+      // Rejecting an approved seller demotes them back to a buyer account so
+      // they can still sign in and submit a fresh seller application.
+      role?: "user";
+    } = {};
 
     if (body.sellerStatus !== undefined) {
       if (
@@ -208,6 +231,9 @@ export const updateSeller = async (req: Request, res: Response) => {
         });
       }
       updates.sellerStatus = body.sellerStatus as SellerStatusValue;
+      if (updates.sellerStatus === "rejected") {
+        updates.role = "user";
+      }
     }
 
     if (body.isBanned !== undefined) {
@@ -230,7 +256,7 @@ export const updateSeller = async (req: Request, res: Response) => {
     const updatedSeller = await userCollection.findOneAndUpdate(
       { _id: new ObjectId(id), role: "seller" },
       { $set: { ...updates, updatedAt: new Date() } },
-      { returnDocument: "after" },
+      { returnDocument: "after", projection: SAFE_USER_PROJECTION },
     );
 
     if (!updatedSeller) {
@@ -238,6 +264,17 @@ export const updateSeller = async (req: Request, res: Response) => {
         success: false,
         message: "Seller not found",
       });
+    }
+
+    if (updates.sellerStatus === "rejected") {
+      // Reopen the application cycle so the demoted user can reapply.
+      await sellerApplicationsCollection.updateOne(
+        { userId: new ObjectId(id) },
+        {
+          $set: { status: "rejected", updatedAt: new Date() },
+          $unset: { reviewedBy: "", reviewedAt: "" },
+        },
+      );
     }
 
     return res.send({
@@ -277,7 +314,9 @@ export const getSeller = async (req: Request, res: Response) => {
     const query =
       conditions.length === 1 ? conditions[0] : { $and: conditions };
 
-    const result = await userCollection.find(query).toArray();
+    const result = await userCollection
+      .find(query, { projection: SAFE_USER_PROJECTION })
+      .toArray();
 
     const [total, approved, pending, rejected, banned, flagged] =
       await Promise.all([

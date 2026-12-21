@@ -189,7 +189,7 @@ async function getChartBuckets(
             $sum: {
               $cond: [
                 REVENUE_CONDITION,
-                { $ifNull: ["$totalAmount", 0] },
+                { $ifNull: ["$itemPrice", 0] },
                 0,
               ],
             },
@@ -347,7 +347,7 @@ export const getSellerOverview = async (
                   $sum: {
                     $cond: [
                       REVENUE_CONDITION,
-                      { $ifNull: ["$totalAmount", 0] },
+                      { $ifNull: ["$itemPrice", 0] },
                       0,
                     ],
                   },
@@ -672,7 +672,7 @@ export const getAdminOverview = async (
       status: { $nin: ["cancelled", "refunded"] },
     }),
     categoriesCollection.countDocuments(),
-    categoriesCollection.countDocuments({ isActive: true }),
+    categoriesCollection.countDocuments({ isActive: { $ne: false } }),
     ordersCollection
       .aggregate<{ revenue?: unknown }>([
         {
@@ -682,7 +682,7 @@ export const getAdminOverview = async (
               $sum: {
                 $cond: [
                   REVENUE_CONDITION,
-                  { $ifNull: ["$totalAmount", 0] },
+                  { $ifNull: ["$itemPrice", 0] },
                   0,
                 ],
               },

@@ -96,12 +96,15 @@ export const initPayment = async (
     throw new AppError(400, "Order amount is invalid.");
   }
 
-  // 4. Reuse an open Stripe Checkout Session for this order (no duplicate payments)
+  // 4. Reuse an open Stripe Checkout Session for this order (no duplicate
+  // payments) only when it still charges the current order total. If the
+  // amount changed, expire the stale session so it can no longer be paid.
   const existingPayment = await paymentsCollection.findOne({
     orderId: orderObjectId,
     method: "stripe",
     status: "pending",
   });
+  let stalePaymentToClose: typeof existingPayment = null;
 
   if (existingPayment) {
     try {
@@ -109,11 +112,30 @@ export const initPayment = async (
         String(existingPayment.transactionId),
       );
 
+      const expectedAmount = toStripeAmount(totalAmount);
+      const sessionMatchesOrder =
+        existingSession.amount_total === expectedAmount &&
+        existingSession.currency === STRIPE_CURRENCY;
+
       if (existingSession.status === "open" && existingSession.url) {
-        return { url: existingSession.url, sessionId: existingSession.id };
+        if (sessionMatchesOrder) {
+          return { url: existingSession.url, sessionId: existingSession.id };
+        }
+
+        // Amount is stale: close the old session so it cannot be paid after
+        // the price change. A fresh session is created below.
+        try {
+          await stripe.checkout.sessions.expire(existingSession.id);
+        } catch {
+          // Already expired/completed on Stripe; the webhook refund guard
+          // handles a late payment for this old session.
+        }
       }
+
+      stalePaymentToClose = existingPayment;
     } catch {
       // Session was removed/expired on Stripe; create a fresh one below.
+      stalePaymentToClose = existingPayment;
     }
   }
 
@@ -171,34 +193,38 @@ export const initPayment = async (
       );
     }
 
-    // 6. Keep one pending payment record per order
+    // 6. Keep one pending payment record per order. Any superseded session
+    // gets its own record marked `failed` (never overwritten in place) so a
+    // late payment on the old session is still traceable and refundable.
     const now = new Date();
 
-    if (existingPayment?._id) {
+    if (stalePaymentToClose?._id) {
       await paymentsCollection.updateOne(
-        { _id: existingPayment._id },
+        { _id: stalePaymentToClose._id, status: "pending" },
         {
           $set: {
-            transactionId: session.id,
-            amount: totalAmount,
-            gatewayResponse: null,
+            status: "failed",
+            gatewayResponse: {
+              replacedBy: session.id,
+              reason: "Session replaced by a newer checkout session",
+            },
             updatedAt: now,
           },
         },
       );
-    } else {
-      await paymentsCollection.insertOne({
-        orderId: orderObjectId,
-        buyerId: buyerObjectId,
-        transactionId: session.id,
-        amount: totalAmount,
-        method: "stripe",
-        status: "pending",
-        gatewayResponse: null,
-        createdAt: now,
-        updatedAt: now,
-      });
     }
+
+    await paymentsCollection.insertOne({
+      orderId: orderObjectId,
+      buyerId: buyerObjectId,
+      transactionId: session.id,
+      amount: totalAmount,
+      method: "stripe",
+      status: "pending",
+      gatewayResponse: null,
+      createdAt: now,
+      updatedAt: now,
+    });
 
     // 7. Return the hosted checkout URL
     return { url: session.url, sessionId: session.id };
@@ -213,12 +239,53 @@ export const initPayment = async (
   }
 };
 
+/**
+ * Refunds a captured Checkout Session on Stripe and marks its payment record
+ * `refunded`. The idempotency key is derived from the session id so webhook
+ * retries can never issue two refunds for the same session.
+ */
+const refundCapturedSession = async (
+  session: Stripe.Checkout.Session,
+  paymentId: ObjectId,
+): Promise<void> => {
+  const paymentIntent =
+    typeof session.payment_intent === "string"
+      ? session.payment_intent
+      : session.payment_intent?.id;
+
+  if (paymentIntent) {
+    await stripe.refunds.create(
+      { payment_intent: paymentIntent, reason: "requested_by_customer" },
+      { idempotencyKey: `bechedaw-refund-${session.id}` },
+    );
+  }
+
+  await paymentsCollection.updateOne(
+    { _id: paymentId },
+    {
+      $set: {
+        status: "refunded",
+        gatewayResponse: {
+          paymentIntent: paymentIntent ?? null,
+          paymentStatus: session.payment_status,
+          refunded: true,
+          refundReason:
+            "Session settled after it was superseded, cancelled or already paid",
+        },
+        updatedAt: new Date(),
+      },
+    },
+  );
+};
+
 export const handleSuccessfulPayment = async (
   session: Stripe.Checkout.Session,
-) => {
-  // 1. Verify payment status
+): Promise<{ success: boolean; message: string }> => {
+  // 1. Delayed payment methods (e.g. bank debits) complete checkout with
+  // payment_status "unpaid"; checkout.session.async_payment_succeeded settles
+  // them later. Acknowledge the event instead of failing the webhook.
   if (session.payment_status !== "paid") {
-    throw new Error("Payment is not completed");
+    return { success: true, message: "Payment is not completed yet" };
   }
 
   // 2. Get metadata
@@ -236,7 +303,90 @@ export const handleSuccessfulPayment = async (
   const orderObjectId = new ObjectId(orderId);
   const buyerObjectId = new ObjectId(buyerId);
 
-  // 3. Start MongoDB transaction
+  // 3. Guard against stale / duplicate sessions. If the session no longer
+  // matches the order amount, the order was cancelled, or another payment
+  // already settled it, refund the captured money and stop Stripe retries.
+  const preOrder = (await ordersCollection.findOne({
+    _id: orderObjectId,
+    buyerId: buyerObjectId,
+  })) as OrderDoc | null;
+
+  if (!preOrder) {
+    throw new Error("Order not found");
+  }
+
+  const prePayment = await paymentsCollection.findOne({
+    transactionId: session.id,
+    orderId: orderObjectId,
+    buyerId: buyerObjectId,
+    method: "stripe",
+  });
+
+  if (!prePayment) {
+    throw new Error("Payment record not found");
+  }
+
+  if (prePayment.status === "pending" || prePayment.status === "failed") {
+    const amountMatches =
+      session.amount_total === toStripeAmount(Number(preOrder.totalAmount)) &&
+      session.currency === STRIPE_CURRENCY;
+    const orderClosed =
+      preOrder.status === "cancelled" || preOrder.status === "refunded";
+    const alreadyPaid = preOrder.paymentStatus === "paid";
+
+    // The listing must still be for sale and either free or reserved by this
+    // order. If its reservation went stale and another buyer took it, this
+    // captured payment has to be refunded instead of failing the webhook.
+    let listingUnavailable = false;
+    if (preOrder.listingId && !orderClosed && !alreadyPaid) {
+      const preListing = await listingsCollection.findOne({
+        _id: preOrder.listingId,
+      });
+      const reservedByAnother =
+        preListing?.reservedOrderId &&
+        String(preListing.reservedOrderId) !== String(orderObjectId);
+      const soldByAnother =
+        preListing?.status === "sold" &&
+        String(preListing.soldOrderId ?? "") !== String(orderObjectId);
+      const publiclyAvailable =
+        preListing?.status === "approved" || preListing?.status === "active";
+      listingUnavailable = !preListing || soldByAnother || !!reservedByAnother ||
+        (!publiclyAvailable && preListing.status !== "sold");
+    }
+
+    if (!amountMatches || orderClosed || alreadyPaid || listingUnavailable) {
+      await refundCapturedSession(session, prePayment._id);
+
+      if (!alreadyPaid) {
+        await ordersCollection.updateOne(
+          { _id: orderObjectId, paymentStatus: "unpaid" },
+          {
+            $set: {
+              status: orderClosed && preOrder.status === "refunded"
+                ? "refunded"
+                : "cancelled",
+              paymentStatus: "refunded",
+              updatedAt: new Date(),
+            },
+          },
+        );
+
+        if (preOrder.listingId) {
+          await listingsCollection.updateOne(
+            { _id: preOrder.listingId, reservedOrderId: orderObjectId },
+            {
+              $unset: { reservedOrderId: "", reservedAt: "" },
+              $set: { updatedAt: new Date() },
+            },
+          );
+        }
+      }
+
+      return { success: true, message: "Stale or duplicate payment refunded" };
+    }
+  }
+
+  // 4. Start MongoDB transaction
   const mongoSession = client.startSession();
 
   let result: {
@@ -248,7 +398,8 @@ export const handleSuccessfulPayment = async (
   };
 
   try {
-    await mongoSession.withTransaction(async () => {
+    try {
+      await mongoSession.withTransaction(async () => {
       // 4. Find order inside transaction
       const order = await ordersCollection.findOne(
         {
@@ -288,14 +439,9 @@ export const handleSuccessfulPayment = async (
         throw new Error("Payment record not found");
       }
 
-      // 7. Handle duplicate webhook
+      // 7. Handle duplicate webhook replays idempotently
       if (payment.status === "paid") {
-        if (
-          order.paymentStatus === "paid" &&
-          (order.status === "confirmed" ||
-            order.status === "shipped" ||
-            order.status === "delivered")
-        ) {
+        if (order.paymentStatus === "paid") {
           result = {
             success: true,
             message: "Payment already processed",
@@ -305,6 +451,15 @@ export const handleSuccessfulPayment = async (
         }
 
         throw new Error("Payment and order status mismatch");
+      }
+
+      if (payment.status === "refunded") {
+        result = {
+          success: true,
+          message: "Payment already refunded",
+        };
+
+        return;
       }
 
       if (payment.status !== "pending") {
@@ -368,31 +523,208 @@ export const handleSuccessfulPayment = async (
         throw new Error("Order update failed");
       }
 
-      // 10. Mark the listing as sold so it can't be bought twice
+      // 10. Mark the listing as sold so it can't be bought twice. The update
+      // only succeeds while the listing is still publicly available and is
+      // reserved by this order (orders created before reservations existed
+      // have no reservation and are still accepted).
       if (order.listingId) {
-        await listingsCollection.updateOne(
-          { _id: order.listingId },
+        const soldAt = new Date();
+        const listingResult = await listingsCollection.updateOne(
+          {
+            _id: order.listingId,
+            status: { $in: ["approved", "active"] },
+            $or: [
+              { reservedOrderId: orderObjectId },
+              { reservedOrderId: { $exists: false } },
+              { reservedOrderId: null },
+            ],
+          },
           {
             $set: {
               status: "sold",
-              updatedAt: new Date(),
+              soldOrderId: orderObjectId,
+              soldAt,
+              updatedAt: soldAt,
             },
+            $unset: { reservedOrderId: "", reservedAt: "" },
           },
           { session: mongoSession },
         );
+
+        if (listingResult.modifiedCount !== 1) {
+          const alreadySoldByThisOrder = await listingsCollection.findOne(
+            {
+              _id: order.listingId,
+              status: "sold",
+              soldOrderId: orderObjectId,
+            },
+            { session: mongoSession },
+          );
+
+          if (!alreadySoldByThisOrder) {
+            throw new Error("Listing is no longer available");
+          }
+        }
       }
 
       result = {
         success: true,
         message: "Payment completed successfully",
       };
-    });
+      });
+    } catch (error) {
+      // Lost a race for the listing between the pre-check and the transaction:
+      // the transaction was aborted, so refund the captured money and stop
+      // Stripe from retrying this webhook forever.
+      if (
+        error instanceof Error &&
+        error.message === "Listing is no longer available"
+      ) {
+        await refundCapturedSession(session, prePayment._id);
+
+        await ordersCollection.updateOne(
+          {
+            _id: orderObjectId,
+            buyerId: buyerObjectId,
+            paymentStatus: "unpaid",
+          },
+          {
+            $set: {
+              status: "cancelled",
+              paymentStatus: "refunded",
+              updatedAt: new Date(),
+            },
+          },
+        );
+
+        if (preOrder.listingId) {
+          await listingsCollection.updateOne(
+            { _id: preOrder.listingId, reservedOrderId: orderObjectId },
+            {
+              $unset: { reservedOrderId: "", reservedAt: "" },
+              $set: { updatedAt: new Date() },
+            },
+          );
+        }
+
+        return {
+          success: true,
+          message: "Listing was already taken; payment refunded",
+        };
+      }
+
+      throw error;
+    }
 
     return result;
   } finally {
     // 11. End MongoDB session
     await mongoSession.endSession();
   }
+};
+
+/**
+ * Marks a pending Stripe payment as failed. Used for delayed payment failures
+ * and expired Checkout Sessions so abandoned attempts are visible in admin.
+ */
+export const handleFailedPayment = async (
+  session: Stripe.Checkout.Session,
+): Promise<{ success: boolean; message: string }> => {
+  const orderId = session.metadata?.orderId;
+  const buyerId = session.metadata?.buyerId;
+
+  if (
+    !orderId ||
+    !buyerId ||
+    !ObjectId.isValid(orderId) ||
+    !ObjectId.isValid(buyerId)
+  ) {
+    return { success: true, message: "Ignored session without valid metadata" };
+  }
+
+  await paymentsCollection.updateOne(
+    {
+      transactionId: session.id,
+      orderId: new ObjectId(orderId),
+      buyerId: new ObjectId(buyerId),
+      method: "stripe",
+      status: "pending",
+    },
+    {
+      $set: {
+        status: "failed",
+        gatewayResponse: {
+          paymentIntent: session.payment_intent ?? null,
+          paymentStatus: session.payment_status,
+          sessionStatus: session.status,
+        },
+        updatedAt: new Date(),
+      },
+    },
+  );
+
+  return { success: true, message: "Payment marked as failed" };
+};
+
+/**
+ * Refunds the captured Stripe payment of a paid order (full refund) and marks
+ * the payment record `refunded`. Used when a seller cancels a paid order.
+ */
+export const refundOrderPayment = async (
+  orderId: ObjectId,
+  buyerId: ObjectId,
+): Promise<{ refunded: boolean }> => {
+  const payment = await paymentsCollection.findOne({
+    orderId,
+    buyerId,
+    method: "stripe",
+    status: "paid",
+  });
+
+  if (!payment) {
+    return { refunded: false };
+  }
+
+  const paymentIntent =
+    typeof payment.gatewayResponse?.paymentIntent === "string"
+      ? payment.gatewayResponse.paymentIntent
+      : "";
+
+  if (!paymentIntent) {
+    throw new AppError(
+      409,
+      "This payment cannot be refunded automatically. Please contact support.",
+    );
+  }
+
+  try {
+    await stripe.refunds.create(
+      { payment_intent: paymentIntent, reason: "requested_by_customer" },
+      { idempotencyKey: `bechedaw-refund-payment-${String(payment._id)}` },
+    );
+  } catch (error) {
+    if (error instanceof Stripe.errors.StripeError) {
+      throw new AppError(502, `Refund failed: ${error.message}`);
+    }
+    throw error;
+  }
+
+  await paymentsCollection.updateOne(
+    { _id: payment._id, status: "paid" },
+    {
+      $set: {
+        status: "refunded",
+        gatewayResponse: {
+          ...(payment.gatewayResponse ?? {}),
+          refunded: true,
+          refundedAt: new Date().toISOString(),
+        },
+        updatedAt: new Date(),
+      },
+    },
+  );
+
+  return { refunded: true };
 };
 
 export interface AdminTransactionItem {
@@ -763,11 +1095,33 @@ export const getAdminTransactions = async (
               refundedTransactions: {
                 $sum: { $cond: [{ $eq: ["$status", "refunded"] }, 1, 0] },
               },
+              // Item price only (delivery fee is not platform revenue), and
+              // never count payments whose order was later cancelled/refunded.
               collectedAmount: {
                 $sum: {
                   $cond: [
-                    { $eq: ["$status", "paid"] },
-                    { $ifNull: ["$amount", 0] },
+                    {
+                      $and: [
+                        { $eq: ["$status", "paid"] },
+                        {
+                          $not: [
+                            {
+                              $in: [
+                                { $ifNull: ["$orderDoc.status", ""] },
+                                ["cancelled", "refunded"],
+                              ],
+                            },
+                          ],
+                        },
+                        {
+                          $ne: [
+                            { $ifNull: ["$orderDoc.paymentStatus", ""] },
+                            "refunded",
+                          ],
+                        },
+                      ],
+                    },
+                    { $ifNull: ["$orderDoc.itemPrice", 0] },
                     0,
                   ],
                 },

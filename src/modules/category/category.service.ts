@@ -270,7 +270,7 @@ export const getCategories = async (_req: Request, res: Response) => {
   try {
     const categories = await categoriesCollection
       .aggregate<CategoryAggregationRow>([
-        ...categoryAggregationPipeline({ isActive: true }),
+        ...categoryAggregationPipeline({ isActive: { $ne: false } }),
         { $sort: { name: 1, _id: 1 } },
       ])
       .toArray();
@@ -306,7 +306,7 @@ export const getCategoryBySlug = async (req: Request, res: Response) => {
   try {
     const [category] = await categoriesCollection
       .aggregate<CategoryAggregationRow>([
-        ...categoryAggregationPipeline({ isActive: true, slug }),
+        ...categoryAggregationPipeline({ isActive: { $ne: false }, slug }),
         { $limit: 1 },
       ])
       .toArray();

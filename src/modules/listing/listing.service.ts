@@ -47,6 +47,7 @@ const createListingSchema = z.object({
 });
 
 const MAX_IMAGES = 5;
+const PUBLIC_LISTING_STATUSES = ["approved", "active"] as const;
 
 interface CloudinaryUploadResult {
   secure_url: string;
@@ -377,6 +378,14 @@ export const updateListingBySeller = async (req: Request, res: Response) => {
     });
   }
 
+  if (listing.reservedOrderId) {
+    return res.status(409).json({
+      success: false,
+      message:
+        "This listing has an order in progress and cannot be edited right now. Please try again once the order is completed or cancelled.",
+    });
+  }
+
   const currentImages = getListingImages(listing);
   const allowedImageSet = new Set(currentImages);
 
@@ -439,7 +448,15 @@ export const updateListingBySeller = async (req: Request, res: Response) => {
     const now = new Date();
 
     const updated = await listingsCollection.findOneAndUpdate(
-      { _id: new ObjectId(id), sellerId },
+      {
+        _id: new ObjectId(id),
+        sellerId,
+        status: { $ne: "sold" },
+        $or: [
+          { reservedOrderId: { $exists: false } },
+          { reservedOrderId: null },
+        ],
+      },
       {
         $set: {
           title,
@@ -461,9 +478,10 @@ export const updateListingBySeller = async (req: Request, res: Response) => {
       await Promise.allSettled(
         uploadedPublicIds.map((publicId) => deleteFromCloudinary(publicId)),
       );
-      return res.status(404).json({
+      return res.status(409).json({
         success: false,
-        message: "Listing not found",
+        message:
+          "This listing can no longer be edited because its status changed or an order is in progress.",
       });
     }
 
@@ -777,7 +795,9 @@ export const getPublicListings = async (req: Request, res: Response) => {
     const rawMinPrice = getQueryString(req.query.minPrice);
     const rawMaxPrice = getQueryString(req.query.maxPrice);
     const rawSort = getQueryString(req.query.sort).toLowerCase();
-    const sortKey = rawSort in LISTING_SORTS ? rawSort : "newest";
+    const sortKey = Object.hasOwn(LISTING_SORTS, rawSort)
+      ? rawSort
+      : "newest";
 
     const featuredParam = getQueryString(req.query.featured).toLowerCase();
     const featuredOnly = featuredParam === "true";
@@ -832,7 +852,7 @@ export const getPublicListings = async (req: Request, res: Response) => {
 
       const matchedCategories = await categoriesCollection
         .find({
-          isActive: true,
+          isActive: { $ne: false },
           $or: [{ name: regex }, { slug: slugRegex }],
         })
         .project<{ _id: ObjectId }>({ _id: 1 })
@@ -862,7 +882,7 @@ export const getPublicListings = async (req: Request, res: Response) => {
 
     if (categorySlug) {
       const category = await categoriesCollection.findOne(
-        { slug: categorySlug, isActive: true },
+        { slug: categorySlug, isActive: { $ne: false } },
         { projection: { _id: 1 } },
       );
 
@@ -1041,9 +1061,17 @@ export const getSingleListings = async (req: Request, res: Response) => {
     });
   }
 
-  const result = await listingsCollection.findOne({
-    _id: new ObjectId(id),
-  });
+  // Only publicly visible listings are exposed here; pending, rejected and
+  // sold listings must never leak through the unauthenticated detail route.
+  // Every successful public read counts as a view.
+  const result = await listingsCollection.findOneAndUpdate(
+    {
+      _id: new ObjectId(id),
+      status: { $in: [...PUBLIC_LISTING_STATUSES] },
+    },
+    { $inc: { views: 1 } },
+    { returnDocument: "after" },
+  );
 
   if (!result) {
     return res.status(404).json({
@@ -1062,7 +1090,7 @@ export const getSingleListings = async (req: Request, res: Response) => {
     ? new ObjectId(sellerIdStr)
     : null;
 
-  const [category, sellerDoc, ratingRows] = await Promise.all([
+  const [category, sellerDoc, listingRatingRows, sellerRatingRows] = await Promise.all([
     ObjectId.isValid(categoryIdStr)
       ? categoriesCollection.findOne(
           { _id: new ObjectId(categoryIdStr) },
@@ -1083,6 +1111,7 @@ export const getSingleListings = async (req: Request, res: Response) => {
           },
         )
       : Promise.resolve(null),
+    // Listing-level rating (shown for this item).
     reviewsCollection
       .aggregate([
         { $match: { listingId } },
@@ -1095,13 +1124,34 @@ export const getSingleListings = async (req: Request, res: Response) => {
         },
       ])
       .toArray(),
+    // Seller-level rating (all reviews received across every listing).
+    sellerObjectId
+      ? reviewsCollection
+          .aggregate([
+            { $match: { sellerId: sellerObjectId } },
+            {
+              $group: {
+                _id: null,
+                averageRating: { $avg: "$rating" },
+                reviewCount: { $sum: 1 },
+              },
+            },
+          ])
+          .toArray()
+      : Promise.resolve([]),
   ]);
 
-  const ratingStats = ratingRows[0] as
+  const listingRatingStats = listingRatingRows[0] as
     | { averageRating?: unknown; reviewCount?: unknown }
     | undefined;
-  const listingRating = Number(ratingStats?.averageRating ?? 0);
-  const listingReviewCount = Number(ratingStats?.reviewCount ?? 0);
+  const listingRating = Number(listingRatingStats?.averageRating ?? 0);
+  const listingReviewCount = Number(listingRatingStats?.reviewCount ?? 0);
+
+  const sellerRatingStats = sellerRatingRows[0] as
+    | { averageRating?: unknown; reviewCount?: unknown }
+    | undefined;
+  const sellerRating = Number(sellerRatingStats?.averageRating ?? 0);
+  const sellerReviewCount = Number(sellerRatingStats?.reviewCount ?? 0);
 
   const seller = sellerDoc
     ? {
@@ -1116,11 +1166,11 @@ export const getSingleListings = async (req: Request, res: Response) => {
             : null,
         isVerified:
           String(sellerDoc.sellerStatus ?? "").toLowerCase() === "approved",
-        rating: Number.isFinite(listingRating)
-          ? Math.round(listingRating * 10) / 10
+        rating: Number.isFinite(sellerRating)
+          ? Math.round(sellerRating * 10) / 10
           : 0,
-        reviewCount: Number.isFinite(listingReviewCount)
-          ? listingReviewCount
+        reviewCount: Number.isFinite(sellerReviewCount)
+          ? sellerReviewCount
           : 0,
         memberSince:
           sellerDoc.createdAt instanceof Date

@@ -1,6 +1,7 @@
 import { ObjectId } from "mongodb";
 
 import {
+  categoriesCollection,
   listingsCollection,
   wishListsCollection,
 } from "../../config/collections.js";
@@ -130,16 +131,23 @@ export const getWishlist = async (userId: string) => {
       { $sort: { createdAt: -1 } },
       {
         $lookup: {
-          from: "listings",
+          from: listingsCollection.collectionName,
           localField: "listingId",
           foreignField: "_id",
           as: "listing",
         },
       },
       { $unwind: "$listing" },
+      // Saved listings that were sold, rejected or otherwise taken offline
+      // must not stay visible in the wishlist.
+      {
+        $match: {
+          "listing.status": { $in: [...WISHLISTABLE_STATUSES] },
+        },
+      },
       {
         $lookup: {
-          from: "categories",
+          from: categoriesCollection.collectionName,
           localField: "listing.categoryId",
           foreignField: "_id",
           as: "category",

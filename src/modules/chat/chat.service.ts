@@ -152,7 +152,7 @@ const escapeRegex = (value: string) =>
 
 const getActiveCategories = async (): Promise<ActiveCategory[]> => {
   const docs = await categoriesCollection
-    .find({ isActive: true })
+    .find({ isActive: { $ne: false } })
     .project<{
       _id: ObjectId;
       name?: string;
