@@ -5,6 +5,7 @@ import globalErrorHandler from "./middlewares/globalErrorHandler.js";
 import dotenv from "dotenv";
 import { stripeWebhookController } from "./modules/payment/payment.controller.js";
 import dashboardRouter from "./modules/dashboard/dashboard.route.js";
+import { chatRouter } from "./modules/chat/chat.route.js";
 import { getClientOrigins } from "./config/client.js";
 
 dotenv.config();
@@ -66,6 +67,9 @@ app.get("/", (req, res) => {
 });
 
 app.use("/api/v1", apiRouter);
+// Challenge specification names the assistant endpoint `/api/ai/chat`.
+// Keep `/api/v1/chat` (used by the client) and expose the canonical alias too.
+app.use("/api/ai/chat", chatRouter);
 // Canonical dashboard path requested by the seller overview page.
 app.use("/api/dashboard", dashboardRouter);
 

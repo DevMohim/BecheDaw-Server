@@ -8,7 +8,8 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "type-check": "tsc --noEmit",
-    "seed:categories": "tsx src/scripts/seed-categories.ts"
+    "seed:categories": "tsx src/scripts/seed-categories.ts",
+    "seed:demo": "tsx src/scripts/seed-demo.ts"
   },
   "keywords": [],
   "author": "",

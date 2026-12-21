@@ -8,9 +8,9 @@ the sibling [`web`](../web) repository.
 
 | Service | URL |
 | --- | --- |
-| API | `https://<your-api-domain>` (local: <http://localhost:8000>) |
+| API | https://beche-daw-server.vercel.app (local: <http://localhost:8000>) |
 
-> Replace the placeholder with your deployed API domain before submission.
+Repository: [DevMohim/BecheDaw-Server](https://github.com/DevMohim/BecheDaw-Server)
 
 ## What it does
 
@@ -21,6 +21,11 @@ the sibling [`web`](../web) repository.
   for seller actions), `admin`. Banned users are rejected.
 - Owns all marketplace logic: listings, categories, orders, wishlist, reviews,
   seller applications, uploads, dashboards, and Stripe payments.
+- **BecheDaw AI shopping assistant** (`POST /api/v1/chat`, alias
+  `POST /api/ai/chat`): Gemini-powered, grounded only in `approved`/`active`
+  listings fetched from MongoDB for the parsed intent (safe public fields),
+  streamed to the client with Server-Sent Events, rate-limited, and returns a
+  clear error when not configured.
 - All search, filtering, sorting, pagination, and analytics run in MongoDB —
   dashboard metrics use aggregation pipelines, never client-side reductions.
 
@@ -35,7 +40,8 @@ Base path: `/api/v1`
 
 | Area | Endpoints |
 | --- | --- |
-| Uploads | `POST /upload` |
+| Uploads | `POST /upload/image` (auth required; Cloudinary) |
+| Assistant | `POST /chat` and canonical alias `POST /api/ai/chat` (public, SSE stream; outside `/api/v1`) |
 | Users (admin) | `GET /allUsers`, `GET /allUsers/users`, `PATCH /allUsers/users/:id`, `GET /allUsers/sellers`, `PATCH /allUsers/sellers/:id` |
 | Categories | `GET /categories`, `GET /categories/:slug`, `POST`, `PATCH /:id`, `DELETE /:id` |
 | Listings | `GET /listings` (public browse), `GET /listings/:id`, `GET /listings/admin`, `GET /listings/mine`, `GET /listings/mine/:id`, `POST /listings`, `PUT /listings/:id`, `PATCH /listings/:id`, `DELETE /listings/:id` |
@@ -57,8 +63,9 @@ Requirements: Node.js 20+, npm, MongoDB (local or Atlas), and Stripe test keys.
 
 ```bash
 npm install
-npm run dev            # tsx watch, http://localhost:8000
 npm run seed:categories
+npm run seed:demo      # demo admin / approved seller / buyer accounts
+npm run dev
 ```
 
 ### Environment variables (`Server/.env`)
@@ -78,7 +85,7 @@ npm run seed:categories
 | `STRIPE_PUSBLISHER_KEY` | Publishable key (name preserved from existing `.env`; unused server-side) |
 | `CLIENT_URL` | Explicit CORS allowlist **and** Stripe redirect base URL; comma-separated origins supported |
 | `NEXT_PUBLIC_CLIENT_URL` | Legacy fallback for the same purpose |
-| `GEMINI_API_KEY` / `GEMINI_API_MODEL` | Reserved for the BecheDaw AI assistant |
+| `GEMINI_API_KEY` / `GEMINI_API_MODEL` | Google Gemini credentials/model for the BecheDaw Assistant (required for chat; unset → 503) |
 
 See [`.env.example`](./.env.example) for a ready-to-copy template.
 
@@ -90,7 +97,8 @@ See [`.env.example`](./.env.example) for a ready-to-copy template.
 | `npm run build` | Compile TypeScript to `dist/` |
 | `npm run start` | Run the compiled server (`dist/server.js`) |
 | `npm run type-check` | `tsc --noEmit` |
-| `npm run seed:categories` | Seed default categories |
+| `npm run seed:categories` | Seed default categories (idempotent) |
+| `npm run seed:demo` | Create/refresh the documented demo Admin, Approved Seller, and Buyer accounts |
 
 ## Stripe setup
 
@@ -101,7 +109,7 @@ Register this exact webhook URL in Stripe (Dashboard → Developers → Webhooks
 subscribe to `checkout.session.completed`:
 
 ```
-Production : https://<api-domain>/api/payments/webhook
+Production : https://beche-daw-server.vercel.app/api/payments/webhook
 Local CLI  : stripe listen --forward-to localhost:8000/api/payments/webhook
 ```
 
@@ -114,7 +122,7 @@ The endpoint is intentionally mounted **outside `/api/v1`** and **before**
 middleware, e.g.:
 
 ```env
-CLIENT_URL=https://bechedaw.vercel.app,http://localhost:3000
+CLIENT_URL=https://beche-daw.vercel.app,http://localhost:3000
 ```
 
 Requests without an `Origin` header (curl, server-to-server) are allowed;
@@ -123,8 +131,8 @@ unlisted browser origins receive no CORS headers.
 ## Demo credentials
 
 The demo Admin / Approved Seller / Buyer accounts and their passwords are
-documented in the [client README](../web/README.md#demo-credentials). They must
-be provisioned in your database (register, then adjust `role` / `sellerStatus`).
+documented in the [client README](../web/README.md#demo-credentials). They are
+provisioned by `npm run seed:demo` (idempotent; use it on a fresh database).
 
 ## Key npm packages
 
@@ -134,6 +142,7 @@ be provisioned in your database (register, then adjust `role` / `sellerStatus`).
 | `mongodb` | Native MongoDB driver and aggregation pipelines |
 | `better-auth`, `@better-auth/mongo-adapter` | Auth/session provider and JWT verification |
 | `stripe` | Checkout sessions and webhook verification |
+| `@google/genai` | Google Gemini calls for the BecheDaw shopping assistant |
 | `cloudinary`, `multer` | Image upload and storage |
 | `zod` | Request payload validation |
 | `cors` | Origin allowlist |
@@ -145,13 +154,19 @@ be provisioned in your database (register, then adjust `role` / `sellerStatus`).
 
 - Run `npm run build` then `npm run start` (or your host's equivalent). `dist/`
   is generated and git-ignored — do not commit build output.
-- Set `CLIENT_URL` to the deployed client origin(s) and `NODE_ENV=production`.
-- Set the Stripe webhook endpoint to the deployed URL and copy its signing secret
-  into `STRIPE_WEBHOOK_SECRET`.
+- Set `CLIENT_URL=https://beche-daw.vercel.app` (comma-separated list supported)
+  and `NODE_ENV=production`.
+- Set `GEMINI_API_KEY` and `GEMINI_API_MODEL`; otherwise the assistant endpoint
+  returns 503 "not configured".
+- Set the Stripe webhook endpoint to the deployed URL
+  (`https://beche-daw-server.vercel.app/api/payments/webhook`) and copy its
+  signing secret into `STRIPE_WEBHOOK_SECRET`.
 - MongoDB Atlas must allow your host's IPs.
+- Run `npm run seed:demo` against the production database once so the documented
+  demo credentials exist.
 
 ## Roadmap
 
-- BecheDaw AI assistant module (`/api/ai/chat`, Gemini-grounded listing search).
-- Demo seed script for users, listings, orders, and reviews.
+- Full sample marketplace seed (demo listings, orders, and reviews in addition
+  to the seeded demo accounts).
 - In-app notifications for listing approval and order updates.
