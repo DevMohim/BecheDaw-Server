@@ -32,11 +32,28 @@ export const parseOriginList = (value: string | undefined): string[] => {
 export const getClientOrigins = (): string[] => {
   const origins = new Set<string>([
     ...parseOriginList(process.env.CLIENT_URL),
-    ...parseOriginList(process.env.CLIENT_URL),
+    ...parseOriginList(process.env.NEXT_PUBLIC_CLIENT_URL),
+    ...parseOriginList(process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : undefined),
   ]);
 
   if (origins.size === 0 && process.env.NODE_ENV !== "production") {
     origins.add(DEFAULT_DEV_CLIENT_URL);
+  }
+
+  // Local development is often opened via 127.0.0.1 or another port.
+  if (process.env.NODE_ENV !== "production") {
+    for (const origin of [...origins]) {
+      try {
+        const url = new URL(origin);
+        if (url.hostname === "localhost") {
+          origins.add(`${url.protocol}//127.0.0.1${url.port ? `:${url.port}` : ""}`);
+        } else if (url.hostname === "127.0.0.1") {
+          origins.add(`${url.protocol}//localhost${url.port ? `:${url.port}` : ""}`);
+        }
+      } catch {
+        // Ignore invalid entries.
+      }
+    }
   }
 
   return [...origins];

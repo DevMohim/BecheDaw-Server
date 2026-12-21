@@ -4,7 +4,7 @@
   "description": "",
   "main": "src /server.ts",
   "scripts": {
-    "dev": "nodemon --watch src --ext ts,json --exec tsx src/server.ts",
+    "dev": "tsx watch --clear-screen=false src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
     "type-check": "tsc --noEmit",

@@ -57,7 +57,7 @@ Requirements: Node.js 20+, npm, MongoDB (local or Atlas), and Stripe test keys.
 
 ```bash
 npm install
-npm run dev            # nodemon + tsx, http://localhost:8000
+npm run dev            # tsx watch, http://localhost:8000
 npm run seed:categories
 ```
 
@@ -86,7 +86,7 @@ See [`.env.example`](./.env.example) for a ready-to-copy template.
 
 | Script | Description |
 | --- | --- |
-| `npm run dev` | Start the API with nodemon + tsx |
+| `npm run dev` | Start the API with tsx watch |
 | `npm run build` | Compile TypeScript to `dist/` |
 | `npm run start` | Run the compiled server (`dist/server.js`) |
 | `npm run type-check` | `tsc --noEmit` |
